@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <title>CrossRec - Movie & Game Recommender</title>
+  <link rel="stylesheet" href="https://code.jquery.com/ui/1.13.2/themes/ui-darkness/jquery-ui.css">
+  <link rel="stylesheet" href="/static/css/style.css?v=1.2">
+</head>
+<body>
+
+<div class="hero">
+  <h1>&#127916; CrossRec &#127918;</h1>
+  <p>Discover movies and games tailored to your taste &mdash; powered by multiple recommendation signals fused into personalized rows.</p>
+</div>
+
+<div class="container">
+  <h2 style="text-align:center; color:#888; font-size:15px; margin-bottom:20px;">Choose a user to get started</h2>
+  <div id="user-grid" class="user-grid">
+    <div class="loading-wrap"><div class="spinner"></div></div>
+  </div>
+</div>
+
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="https://code.jquery.com/ui/1.13.2/jquery-ui.min.js"></script>
+<script>
+var API = "/api";
+
+$(function() {
+  $.getJSON(API + "/users", function(users) {
+    var $grid = $("#user-grid").empty();
+    $.each(users, function(i, u) {
+      var $card = $('<div class="user-card">')
+        .append('<div class="avatar">' + (u.avatar || "&#128100;") + '</div>')
+        .append('<div class="name">' + u.name + '</div>')
+        .append('<div class="detail">User #' + u.id + '</div>');
+      $card.on("click", function() {
+        window.location.href = "/static/recommendations.html?user=" + u.id;
+      });
+      $grid.append($card);
+    });
+  }).fail(function() {
+    $("#user-grid").html('<p style="color:#f66; text-align:center;">Failed to load users. Is the backend running?</p>');
+  });
+});
+</script>
+
+</body>
+</html>

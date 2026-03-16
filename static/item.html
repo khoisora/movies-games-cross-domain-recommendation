@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <title>CrossRec - Item Detail</title>
+  <link rel="stylesheet" href="https://code.jquery.com/ui/1.13.2/themes/ui-darkness/jquery-ui.css">
+  <link rel="stylesheet" href="/static/css/style.css?v=1.2">
+  <script src="https://unpkg.com/vis-network@9.1.6/standalone/umd/vis-network.min.js"></script>
+</head>
+<body>
+
+<!-- Top nav -->
+<div class="topnav">
+  <a href="#" class="brand" id="home-link">CrossRec</a>
+  <button id="btn-back" title="Go back">&#8592; Back</button>
+  <div class="spacer"></div>
+  <div class="search-wrap">
+    <span class="search-icon">&#128269;</span>
+    <input type="text" id="search-input" placeholder="Search movies & games...">
+    <div class="search-dropdown" id="search-dropdown"></div>
+  </div>
+</div>
+
+<!-- Main content -->
+<div class="container">
+  <div id="item-loading" class="loading-wrap"><div class="spinner"></div></div>
+  <div id="item-content" style="display:none;">
+
+    <!-- Item header -->
+    <div class="item-header">
+      <div class="item-poster" id="item-poster"></div>
+      <div class="item-info" id="item-info"></div>
+    </div>
+
+    <!-- Graph -->
+    <div class="graph-area" id="graph-section" style="display:none;">
+      <h2>&#128300; Content Similarity Graph</h2>
+      <div class="graph-legend" id="graph-legend">
+        <div class="leg" data-type="center"><span class="dot" style="background:#6366f1;"></span> Selected item</div>
+        <div class="leg" data-type="related-movie"><span class="dot" style="background:#3b82f6;"></span> Related movie</div>
+        <div class="leg" data-type="related-game"><span class="dot" style="background:#8b5cf6;"></span> Related game</div>
+        <div class="leg" data-type="rated"><span class="dot" style="background:#f59e0b;"></span> Your rated item</div>
+        <div style="flex:1;"></div>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="display:inline-block;width:24px;height:3px;background:rgba(99,102,241,0.7);border-radius:2px;"></span> Strong</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="display:inline-block;width:24px;height:1px;background:rgba(99,102,241,0.3);"></span> Weak</span>
+      </div>
+      <div id="graph-canvas"></div>
+    </div>
+
+    <!-- Similar items -->
+    <div class="similar-section" id="similar-section" style="display:none;">
+      <h2>Similar Items</h2>
+      <div class="similar-grid" id="similar-grid"></div>
+    </div>
+
+  </div>
+</div>
+
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="https://code.jquery.com/ui/1.13.2/jquery-ui.min.js"></script>
+<script>
+var API = "/api";
+var params = new URLSearchParams(window.location.search);
+var itemIdx = parseInt(params.get("id")) || 0;
+var userId = parseInt(params.get("user")) || 0;
+
+// Global state
+var graphNetwork = null;
+var graphNodes = null;
+var graphEdges = null;
+var allGraphNodeData = [];  // raw node data from API
+var activeFilter = null;    // which legend type is active
+
+function escHtml(s) {
+  var d = document.createElement("div");
+  d.textContent = s || "";
+  return d.innerHTML;
+}
+
+// Nav
+$("#home-link").attr("href", "/static/recommendations.html?user=" + userId);
+$("#btn-back").on("click", function() { history.back(); });
+
+// ------ Load item ------
+function loadItem() {
+  $.getJSON(API + "/items/" + itemIdx, function(item) {
+    document.title = "CrossRec - " + item.title;
+
+    // Poster
+    var posterHtml;
+    if (item.image_url) {
+      posterHtml = '<img src="' + escHtml(item.image_url) + '" alt="">';
+    } else {
+      posterHtml = '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:64px;color:#333;">' + (item.domain === "movie" ? "&#127916;" : "&#127918;") + '</div>';
+    }
+    var domTag = '<span class="domain-tag ' + item.domain + '" style="position:absolute;top:8px;left:8px;">' + item.domain + '</span>';
+    $("#item-poster").html(posterHtml + domTag);
+
+    // Info
+    var infoHtml = '<h1>' + escHtml(item.title) + '</h1>';
+
+    // Avg rating
+    if (item.avg_rating) {
+      infoHtml += '<div class="avg-rating"><span class="stars">&#11088;</span> <strong style="color:#fff;font-size:20px;">' +
+        item.avg_rating.toFixed(1) + '</strong> <span class="count">(' + (item.rating_count || 0) + ' ratings)</span></div>';
+    }
+
+    // Rate box
+    if (userId > 0) {
+      infoHtml += '<div class="rate-box" id="rate-box">' +
+        '<h3>Rate this ' + (item.domain === "movie" ? "Movie" : "Game") + '</h3>' +
+        '<div class="rate-stars" id="rate-stars"></div>' +
+        '<span class="rate-msg" id="rate-msg"></span></div>';
+    }
+
+    // Genres
+    if (item.genres) {
+      infoHtml += '<div class="chip-list">';
+      $.each(item.genres.split(",").slice(0, 8), function(i, g) {
+        g = g.trim();
+        if (g) infoHtml += '<span class="chip">' + escHtml(g) + '</span>';
+      });
+      infoHtml += '</div>';
+    }
+
+    // Tags
+    if (item.tags) {
+      infoHtml += '<div class="chip-list">';
+      $.each(item.tags.split(",").slice(0, 10), function(i, t) {
+        t = t.trim();
+        if (t) infoHtml += '<span class="chip tag">' + escHtml(t.length > 60 ? t.substring(0, 57) + "..." : t) + '</span>';
+      });
+      infoHtml += '</div>';
+    }
+
+    // Description
+    if (item.description) {
+      infoHtml += '<p class="item-desc">' + escHtml(item.description) + '</p>';
+    }
+
+    $("#item-info").html(infoHtml);
+
+    // Set up star rating buttons
+    buildStarRating();
+  }).fail(function() {
+    $("#item-loading").hide();
+    $("#item-content").show().html('<p style="color:#f66;text-align:center;">Item not found.</p>');
+  });
+}
+
+var currentRating = 0;
+
+function buildStarRating() {
+  var $stars = $("#rate-stars");
+  if (!$stars.length) return;
+  for (var s = 1; s <= 5; s++) {
+    (function(val) {
+      var $btn = $('<button class="star-btn" data-val="' + val + '">&#9733;</button>');
+      $btn.on("click", function() {
+        submitRating(val);
+      });
+      $stars.append($btn);
+    })(s);
+  }
+}
+
+function highlightStars(val) {
+  $(".rate-stars .star-btn").each(function() {
+    if (parseInt($(this).data("val")) <= val) {
+      $(this).addClass("active");
+    } else {
+      $(this).removeClass("active");
+    }
+  });
+}
+
+function submitRating(val) {
+  currentRating = val;
+  highlightStars(val);
+  $.ajax({
+    url: API + "/ratings",
+    type: "POST",
+    contentType: "application/json",
+    data: JSON.stringify({ user_id: userId, item_idx: itemIdx, rating: val }),
+    success: function(res) {
+      $("#rate-msg").text(res.message || "Saved!").show();
+      setTimeout(function() { $("#rate-msg").fadeOut(); }, 3000);
+    },
+    error: function() {
+      $("#rate-msg").text("Failed to save rating").show();
+    }
+  });
+}
+
+// ------ Load graph ------
+function loadGraph() {
+  var url = API + "/items/" + itemIdx + "/graph";
+  if (userId) url += "?user_id=" + userId;
+  $.getJSON(url, function(data) {
+    if (!data.nodes || data.nodes.length < 2) {
+      console.log("Hiding graph section - insufficient data");
+      $("#graph-section").hide();
+      return;
+    }
+    allGraphNodeData = data.nodes;
+
+    // Restore user rating from center node
+    var centerNode = data.nodes.find(function(n) { return n.id === itemIdx; });
+    if (centerNode && centerNode.user_rating && centerNode.user_rating > 0) {
+      currentRating = centerNode.user_rating;
+      highlightStars(currentRating);
+    }
+
+    buildVisGraph(data);
+    buildSimilarItems(data);
+    $("#graph-section").show();
+
+    // Explanation
+    loadExplanation();
+  }).fail(function() {
+    console.log("Graph request failed");
+    $("#graph-section").hide();
+  });
+}
+
+function nodeColor(n) {
+  if (n.type === "center") return "#6366f1";
+  if (n.type === "rated") return "#f59e0b";
+  return n.domain === "movie" ? "#3b82f6" : "#8b5cf6";
+}
+
+function buildVisGraph(data) {
+  try {
+    var nodes = [];
+    var edges = [];
+    var weightMin = 1, weightMax = 0;
+
+  $.each(data.edges, function(i, e) {
+      if (e.weight < weightMin) weightMin = e.weight;
+      if (e.weight > weightMax) weightMax = e.weight;
+    });
+    var wRange = Math.max(weightMax - weightMin, 0.01);
+
+    $.each(data.nodes, function(i, n) {
+      var col = nodeColor(n);
+      var label = n.label.length > 22 ? n.label.substring(0, 20) + ".." : n.label;
+      var shape = "circularImage";
+      var nodeOpts = {
+        id: n.id,
+        label: label,
+        color: { border: col, background: col + "33", highlight: { border: col, background: col + "55" } },
+        borderWidth: n.type === "center" ? 3 : n.type === "rated" ? 2.5 : 1.5,
+        font: { color: n.type === "rated" ? "#fbbf24" : "#d1d5db", size: n.type === "center" ? 13 : 11, face: "Segoe UI, sans-serif" },
+        size: n.type === "center" ? 30 : 22,
+        _raw: n  // keep raw data
+      };
+      if (n.image_url) {
+        nodeOpts.shape = "circularImage";
+        nodeOpts.image = n.image_url;
+        nodeOpts.brokenImage = "";
+      } else {
+        nodeOpts.shape = "dot";
+      }
+      // Rating badge as title
+      var tooltip = "<div style='max-width:250px;'><b>" + escHtml(n.label) + "</b><br>";
+      tooltip += "<span style='color:#9ca3af;'>" + escHtml(n.domain) + "</span><br>";
+      if (n.genres) tooltip += "<br><b>Genres:</b> " + escHtml(n.genres.split(",").slice(0,4).join(", "));
+      if (n.user_rating) tooltip += "<br><b>Your rating:</b> " + n.user_rating + "★";
+      if (n.avg_rating) tooltip += "<br><b>Avg rating:</b> " + n.avg_rating.toFixed(1) + "/5";
+      tooltip += "</div>";
+      nodeOpts.title = tooltip;
+
+      nodes.push(nodeOpts);
+    });
+
+    $.each(data.edges, function(i, e) {
+      var norm = (e.weight - weightMin) / wRange;
+      edges.push({
+        from: e.source,
+        to: e.target,
+        width: 1 + norm * 5,
+        color: { color: "rgba(99,102,241," + (0.15 + 0.6 * norm).toFixed(2) + ")", highlight: "#6366f1" },
+        title: e.label || ("similarity: " + e.weight.toFixed(3)),
+        smooth: { type: "continuous" }
+      });
+    });
+
+    graphNodes = new vis.DataSet(nodes);
+    graphEdges = new vis.DataSet(edges);
+
+    var container = document.getElementById("graph-canvas");
+    graphNetwork = new vis.Network(container, { nodes: graphNodes, edges: graphEdges }, {
+      physics: {
+        barnesHut: {
+          gravitationalConstant: -4000,
+          centralGravity: 0.15,
+          springLength: 250,
+          springConstant: 0.02,
+          damping: 0.3,
+          avoidOverlap: 0.4
+        },
+        stabilization: { iterations: 150 }
+      },
+      interaction: {
+        hover: true,
+        dragNodes: true,
+        tooltipDelay: 100,
+        zoomView: false
+      },
+      nodes: {
+        borderWidthSelected: 4,
+        shadow: { enabled: true, color: "rgba(0,0,0,0.3)", size: 8 }
+      },
+      edges: {
+        smooth: { type: "continuous" }
+      }
+    });
+
+    } catch (error) {
+    console.error("Error building VisGraph:", error);
+    $("#graph-section").hide();
+    return;
+  }
+  // Center the main item after stabilization
+  setTimeout(function() {
+    if (graphNetwork && graphNodes) {
+      graphNetwork.focus(itemIdx, {
+        scale: 0.8,
+        animation: {
+          duration: 800,
+          easingFunction: 'easeInOutQuad'
+        }
+      });
+    }
+  }, 1000);
+
+  // Click node -> navigate
+  graphNetwork.on("click", function(params) {
+    if (params.nodes.length > 0) {
+      var clickedId = params.nodes[0];
+      if (clickedId !== itemIdx) {
+        window.location.href = "/static/item.html?id=" + clickedId + "&user=" + userId;
+      }
+    }
+  });
+
+  // Drag end: pin node
+  graphNetwork.on("dragEnd", function(params) {
+    if (params.nodes.length > 0) {
+      var nodeId = params.nodes[0];
+      var pos = graphNetwork.getPositions([nodeId]);
+      graphNodes.update({ id: nodeId, fixed: { x: true, y: true }, x: pos[nodeId].x, y: pos[nodeId].y });
+    }
+  });
+}
+
+// ------ Legend click to filter ------
+$(".graph-legend .leg").on("click", function() {
+  var type = $(this).data("type");
+  if (!graphNodes || !graphNetwork) return;
+
+  // Toggle active
+  if (activeFilter === type) {
+    activeFilter = null;
+    $(this).removeClass("active");
+  } else {
+    $(".graph-legend .leg").removeClass("active");
+    $(this).addClass("active");
+    activeFilter = type;
+  }
+
+  // Update node opacity
+  graphNodes.forEach(function(node) {
+    var raw = node._raw;
+    var match = false;
+    if (!activeFilter) {
+      match = true;
+    } else if (activeFilter === "center" && raw.type === "center") {
+      match = true;
+    } else if (activeFilter === "rated" && raw.type === "rated") {
+      match = true;
+    } else if (activeFilter === "related-movie" && raw.type === "related" && raw.domain === "movie") {
+      match = true;
+    } else if (activeFilter === "related-game" && raw.type === "related" && raw.domain === "game") {
+      match = true;
+    }
+
+    var col = nodeColor(raw);
+    if (match) {
+      graphNodes.update({
+        id: node.id,
+        opacity: 1.0,
+        font: { color: raw.type === "rated" ? "#fbbf24" : "#d1d5db" },
+        color: { border: col, background: col + "33" }
+      });
+    } else {
+      graphNodes.update({
+        id: node.id,
+        opacity: 0.15,
+        font: { color: "#333" },
+        color: { border: "#222", background: "#111" }
+      });
+    }
+  });
+});
+
+// ------ Similar items below graph ------
+function buildSimilarItems(data) {
+  var related = data.nodes.filter(function(n) { return n.type === "related"; });
+  if (related.length === 0) return;
+
+  // Sort by edge weight (similarity)
+  related.sort(function(a, b) {
+    var wa = 0, wb = 0;
+    $.each(data.edges, function(i, e) {
+      if (e.source === a.id || e.target === a.id) wa = Math.max(wa, e.weight);
+      if (e.source === b.id || e.target === b.id) wb = Math.max(wb, e.weight);
+    });
+    return wb - wa;
+  });
+
+  var $grid = $("#similar-grid").empty();
+  $.each(related, function(i, n) {
+    var poster;
+    if (n.image_url) {
+      poster = '<img src="' + escHtml(n.image_url) + '" alt="">';
+    } else {
+      poster = '<span class="fallback">' + (n.domain === "movie" ? "&#127916;" : "&#127918;") + '</span>';
+    }
+    var domClass = n.domain === "movie" ? "movie" : "game";
+    var rating = n.avg_rating ? ("&#11088; " + n.avg_rating.toFixed(1)) : "";
+
+    var $card = $('<div class="item-card">')
+      .append(
+        '<div class="poster">' + poster +
+          '<span class="domain-tag ' + domClass + '">' + n.domain + '</span></div>'
+      )
+      .append(
+        '<div class="card-body">' +
+          '<div class="card-title" title="' + escHtml(n.label) + '">' + escHtml(n.label) + '</div>' +
+          '<div class="card-genres">' + escHtml((n.genres || "").split(",").slice(0,3).join(", ")) + '</div>' +
+          (rating ? '<div class="card-rating">' + rating + '</div>' : '') +
+        '</div>'
+      );
+    $card.on("click", function() {
+      window.location.href = "/static/item.html?id=" + n.id + "&user=" + userId;
+    });
+    $grid.append($card);
+  });
+  $("#similar-section").show();
+}
+
+// ------ Explanation ------
+function loadExplanation() {
+  var url = API + "/items/" + itemIdx + "/explanation";
+  if (userId) url += "?user_id=" + userId;
+  $.getJSON(url, function(data) {
+    if (!data.reasons || data.reasons.length === 0) return;
+    var html = '<div class="explanation-box"><h3>&#128161; Why This Is Recommended</h3>';
+    html += '<p style="font-size:13px;color:#818cf8;margin-bottom:8px;">' + escHtml(data.summary) + '</p>';
+    $.each(data.reasons, function(i, r) {
+      html += '<div class="reason">' + escHtml(r.text) + '</div>';
+    });
+    html += '</div>';
+    $("#item-info").append(html);
+  });
+}
+
+// ------ Search ------
+var searchTimer = null;
+$("#search-input").on("input", function() {
+  var q = $(this).val().trim();
+  clearTimeout(searchTimer);
+  if (q.length < 2) { $("#search-dropdown").hide().empty(); return; }
+  searchTimer = setTimeout(function() {
+    var url = API + "/items/search?q=" + encodeURIComponent(q) + "&limit=15";
+    if (userId) url += "&user_id=" + userId;
+    $.getJSON(url, function(data) {
+      var $dd = $("#search-dropdown").empty();
+      if (data.items && data.items.length > 0) {
+        $.each(data.items, function(i, item) {
+          var icon = item.domain === "movie" ? "&#127916;" : "&#127918;";
+          var avgRating = item.avg_rating ? item.avg_rating.toFixed(1) + "/5" : "No rating";
+          var userRatingHtml = "";
+          if (item.score > 0) {
+            userRatingHtml = '<span class="sr-user-rating">You: ' + item.score.toFixed(0) + '★</span>';
+          }
+          
+          var $row = $('<div class="sr-item">')
+            .append('<span class="sr-icon">' + icon + '</span>')
+            .append('<div class="sr-content">' +
+              '<div class="sr-title">' + escHtml(item.title) + '</div>' +
+              '<div class="sr-meta">' + escHtml((item.genres || "").substring(0, 60)) + '</div>' +
+              '<div class="sr-ratings">' +
+                '<span class="sr-avg-rating">Avg: ' + avgRating + '</span>' +
+                userRatingHtml +
+              '</div>' +
+            '</div>');
+          $row.on("click", function() {
+            window.location.href = "/static/item.html?id=" + item.idx + "&user=" + userId;
+          });
+          $dd.append($row);
+        });
+        $dd.show();
+      } else {
+        $dd.hide();
+      }
+    });
+  }, 300);
+});
+
+$(document).on("click", function(e) {
+  if (!$(e.target).closest(".search-wrap").length) {
+    $("#search-dropdown").hide();
+  }
+});
+
+// ------ Init ------
+$(function() {
+  loadItem();
+  loadGraph();
+  // Hide loading once item loads
+  var checkReady = setInterval(function() {
+    if ($("#item-info").children().length > 0) {
+      clearInterval(checkReady);
+      $("#item-loading").hide();
+      $("#item-content").show();
+    }
+  }, 100);
+});
+</script>
+
+</body>
+</html>

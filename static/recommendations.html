@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <title>CrossRec - Recommendations</title>
+  <link rel="stylesheet" href="https://code.jquery.com/ui/1.13.2/themes/ui-darkness/jquery-ui.css">
+  <link rel="stylesheet" href="/static/css/style.css?v=1.2">
+</head>
+<body>
+
+<!-- Top nav -->
+<div class="topnav">
+  <a href="/static/recommendations.html?user=" class="brand" id="home-link">CrossRec</a>
+  <div class="user-info" id="user-info"></div>
+  <div class="spacer"></div>
+  <div class="search-wrap">
+    <span class="search-icon">&#128269;</span>
+    <input type="text" id="search-input" placeholder="Search movies & games...">
+    <div class="search-dropdown" id="search-dropdown"></div>
+  </div>
+  <button id="btn-refresh" title="Refresh">&#8635; Refresh</button>
+  <button id="btn-logout" style="color:#f87171;">&#9211; Log Out</button>
+</div>
+
+<!-- Main content -->
+<div class="container">
+  <div id="recs-loading" class="loading-wrap"><div class="spinner"></div></div>
+  <div id="recs-container"></div>
+</div>
+
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="https://code.jquery.com/ui/1.13.2/jquery-ui.min.js"></script>
+<script>
+var API = "/api";
+var params = new URLSearchParams(window.location.search);
+var userId = parseInt(params.get("user")) || 0;
+
+// Row icons
+var rowIcons = {
+  recent_content: "&#127919;",
+  mf: "&#9889;",
+  hybrid: "&#10024;",
+  recent_collab: "&#128101;",
+  lightgcn: "&#129504;",
+  popular: "&#128293;",
+  top_rated: "&#11088;"
+};
+
+function escHtml(s) {
+  var d = document.createElement("div");
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+function buildItemCard(item) {
+  var poster;
+  if (item.image_url) {
+    poster = '<img src="' + escHtml(item.image_url) + '" alt="">';
+  } else {
+    poster = '<span class="fallback">' + (item.domain === "movie" ? "&#127916;" : "&#127918;") + '</span>';
+  }
+  var domClass = item.domain === "movie" ? "movie" : "game";
+  var rating = item.avg_rating ? ("&#11088; " + item.avg_rating.toFixed(1)) : "";
+
+  var $card = $('<div class="item-card">')
+    .append(
+      '<div class="poster">' +
+        poster +
+        '<span class="domain-tag ' + domClass + '">' + item.domain + '</span>' +
+      '</div>'
+    )
+    .append(
+      '<div class="card-body">' +
+        '<div class="card-title" title="' + escHtml(item.title) + '">' + escHtml(item.title) + '</div>' +
+        '<div class="card-genres">' + escHtml(item.genres || "") + '</div>' +
+        (rating ? '<div class="card-rating">' + rating + '</div>' : '') +
+      '</div>'
+    );
+  $card.on("click", function() {
+    window.location.href = "/static/item.html?id=" + item.idx + "&user=" + userId;
+  });
+  return $card;
+}
+
+function loadUser() {
+  if (!userId) {
+    window.location.href = "/static/index.html";
+    return;
+  }
+  $("#home-link").attr("href", "/static/recommendations.html?user=" + userId);
+  $.getJSON(API + "/users/" + userId, function(u) {
+    $("#user-info").html('<span style="font-size:20px">' + (u.avatar || "") + '</span><span>' + escHtml(u.name) + '</span>');
+  });
+}
+
+function loadRecommendations() {
+  $("#recs-loading").show();
+  $("#recs-container").empty();
+  $.getJSON(API + "/recommendations/" + userId, function(data) {
+    $("#recs-loading").hide();
+    if (!data.rows || data.rows.length === 0) {
+      $("#recs-container").html('<p style="color:#888; text-align:center; padding:40px;">No recommendations yet. Rate some items to get started!</p>');
+      return;
+    }
+    $.each(data.rows, function(i, row) {
+      var icon = rowIcons[row.key] || "&#10024;";
+      var $sec = $('<div class="rec-section">')
+        .append('<h2>' + icon + ' ' + escHtml(row.title) + '</h2>')
+        .append('<div class="subtitle">' + escHtml(row.subtitle || "") + '</div>');
+      var $scroll = $('<div class="row-scroll">');
+      $.each(row.items, function(j, item) {
+        $scroll.append(buildItemCard(item));
+      });
+      $sec.append($scroll);
+      $("#recs-container").append($sec);
+    });
+  }).fail(function() {
+    $("#recs-loading").hide();
+    $("#recs-container").html('<p style="color:#f66; text-align:center;">Failed to load recommendations.</p>');
+  });
+}
+
+// Search
+var searchTimer = null;
+$("#search-input").on("input", function() {
+  var q = $(this).val().trim();
+  clearTimeout(searchTimer);
+  if (q.length < 2) { $("#search-dropdown").hide().empty(); return; }
+  searchTimer = setTimeout(function() {
+    var url = API + "/items/search?q=" + encodeURIComponent(q) + "&limit=15";
+    if (userId) url += "&user_id=" + userId;
+    $.getJSON(url, function(data) {
+      var $dd = $("#search-dropdown").empty();
+      if (data.items && data.items.length > 0) {
+        $.each(data.items, function(i, item) {
+          var icon = item.domain === "movie" ? "&#127916;" : "&#127918;";
+          var avgRating = item.avg_rating ? item.avg_rating.toFixed(1) + "/5" : "No rating";
+          var userRatingHtml = "";
+          if (item.score > 0) {
+            userRatingHtml = '<span class="sr-user-rating">You: ' + item.score.toFixed(0) + '★</span>';
+          }
+          
+          var $row = $('<div class="sr-item">')
+            .append('<span class="sr-icon">' + icon + '</span>')
+            .append('<div class="sr-content">' +
+              '<div class="sr-title">' + escHtml(item.title) + '</div>' +
+              '<div class="sr-meta">' + escHtml((item.genres || "").substring(0, 60)) + '</div>' +
+              '<div class="sr-ratings">' +
+                '<span class="sr-avg-rating">Avg: ' + avgRating + '</span>' +
+                userRatingHtml +
+              '</div>' +
+            '</div>');
+          $row.on("click", function() {
+            window.location.href = "/static/item.html?id=" + item.idx + "&user=" + userId;
+          });
+          $dd.append($row);
+        });
+        $dd.show();
+      } else {
+        $dd.hide();
+      }
+    });
+  }, 300);
+});
+
+// Close search on outside click
+$(document).on("click", function(e) {
+  if (!$(e.target).closest(".search-wrap").length) {
+    $("#search-dropdown").hide();
+  }
+});
+
+// Refresh
+$("#btn-refresh").on("click", function() {
+  loadRecommendations();
+});
+
+// Logout
+$("#btn-logout").on("click", function() {
+  window.location.href = "/static/index.html";
+});
+
+// Init
+$(function() {
+  loadUser();
+  loadRecommendations();
+});
+</script>
+
+</body>
+</html>
