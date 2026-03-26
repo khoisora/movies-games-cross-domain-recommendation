@@ -107,8 +107,8 @@ def _pick_canonical(group: list[dict]) -> dict:
         group,
         key=lambda x: (
             x.get("rating_count", 0),
-            len(x.get("description") or ""),
-            len(x.get("categories") or ""),
+            len(str(x.get("description", ""))),
+            len(str(x.get("categories", ""))),
         ),
     )
 
