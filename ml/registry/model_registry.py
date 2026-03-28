@@ -39,7 +39,7 @@ class FileModelRegistry:
 
         Args:
             version: Version identifier string.
-            model_type: Model type (graphsage, two_tower, mf, etc.)
+            model_type: Model type (mf, ncf, lightgcn, cmf, emcdr, bi_tgcf)
             artifact_path: Path to model artifacts.
             metrics: Evaluation metrics for this version.
             metadata: Additional metadata.

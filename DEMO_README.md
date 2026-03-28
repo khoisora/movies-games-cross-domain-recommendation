@@ -45,15 +45,15 @@ A production-style prototype for a cross-domain hybrid recommender system that b
 ### 1. Prepare Demo Data (one-time, ~60s)
 
 ```bash
-python3 scripts/prepare_demo_data.py
+python3 ml/scripts/prepare_demo_data.py
 ```
 
-This trains LightGCN + MF, computes content embeddings, selects sample users, and saves everything to `artifacts/demo/`.
+This trains all 6 recommendation models (MF, NCF, LightGCN, CMF, EMCDR, Bi-TGCF), computes content embeddings, selects sample users, and saves everything to `artifacts/demo/`.
 
 ### 2. Start Backend
 
 ```bash
-PYTHONPATH=. uvicorn app.demo.main:app --port 8000 --reload
+PYTHONPATH=. uvicorn backend.demo.main:app --port 8000 --reload
 ```
 
 API docs available at http://localhost:8000/docs

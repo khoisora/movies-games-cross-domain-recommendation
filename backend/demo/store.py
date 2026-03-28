@@ -1,0 +1,212 @@
+"""In-memory artifact store for the demo portal.
+
+Loads all precomputed numpy arrays, JSON metadata, and mappings into memory
+on startup. No database required — everything is served from artifacts/demo/.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+DEMO_DIR = Path(__file__).resolve().parent.parent.parent / "artifacts" / "demo"
+
+# Runtime blocklist keywords — items matching these in title are hidden from recommendations
+_BLOCK_KEYWORDS = [
+    "500gb console", "1tb console", "console [old", "console [new",
+    "[digital code]", "digital code]", "gift card", "membership [digital",
+    "membership [online", "playstation plus", "ps plus", "xbox live gold",
+    "xbox game pass", "psn card", "eshop card", "nintendo eshop",
+    "xbox gift", "store credit", "month membership",
+    "ps4 console", "ps5 console", "xbox one console", "xbox one s ",
+    "xbox one x ", "xbox series", "nintendo switch console",
+    "playstation 4 pro console", "playstation vr",
+]
+
+
+class DemoStore:
+    """Singleton in-memory store for all demo artifacts."""
+
+    _instance: Optional["DemoStore"] = None
+
+    def __init__(self) -> None:
+        self.loaded = False
+
+    @classmethod
+    def get(cls) -> "DemoStore":
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    def load(self) -> None:
+        if self.loaded:
+            return
+        logger.info("Loading demo artifacts from %s", DEMO_DIR)
+
+        # Mappings
+        self.user_to_idx: dict[str, int] = json.loads((DEMO_DIR / "user_to_idx.json").read_text())
+        self.item_to_idx: dict[str, int] = json.loads((DEMO_DIR / "item_to_idx.json").read_text())
+        self.idx_to_item: dict[int, str] = {int(k): v for k, v in json.loads((DEMO_DIR / "idx_to_item.json").read_text()).items()}
+        self.idx_to_user: dict[int, str] = {v: k for k, v in self.user_to_idx.items()}
+
+        # Item catalogue (list of dicts, indexed by item_to_idx order)
+        self.items_list: list[dict] = json.loads((DEMO_DIR / "items.json").read_text())
+        self.items_by_idx: dict[int, dict] = {c["idx"]: c for c in self.items_list}
+        self.items_by_ext: dict[str, dict] = {c["external_id"]: c for c in self.items_list}
+
+        # Sample users
+        self.sample_users: list[dict] = json.loads((DEMO_DIR / "users.json").read_text())
+        self.sample_users_by_id: dict[int, dict] = {u["id"]: u for u in self.sample_users}
+
+        # LightGCN embeddings
+        self.lgcn_user: np.ndarray = np.load(DEMO_DIR / "lightgcn_user.npy")
+        self.lgcn_item: np.ndarray = np.load(DEMO_DIR / "lightgcn_item.npy")
+
+        # MF embeddings (mutable — updated on new ratings)
+        self.mf_user: np.ndarray = np.load(DEMO_DIR / "mf_user.npy").copy()
+        self.mf_item: np.ndarray = np.load(DEMO_DIR / "mf_item.npy").copy()
+        self.mf_user_bias: np.ndarray = np.load(DEMO_DIR / "mf_user_bias.npy").copy()
+        self.mf_item_bias: np.ndarray = np.load(DEMO_DIR / "mf_item_bias.npy").copy()
+        self.mf_global_bias: float = float(np.load(DEMO_DIR / "mf_global_bias.npy"))
+
+        # Content embeddings
+        self.content_emb: np.ndarray = np.load(DEMO_DIR / "content_emb.npy")
+
+        # Precomputed content similarity graph
+        self.content_sim_indices: np.ndarray = np.load(DEMO_DIR / "content_sim_indices.npy")
+        self.content_sim_scores: np.ndarray = np.load(DEMO_DIR / "content_sim_scores.npy")
+
+        # CMF embeddings (optional — cross-domain)
+        self.cmf_user: Optional[np.ndarray] = None
+        self.cmf_item: Optional[np.ndarray] = None
+        if (DEMO_DIR / "cmf_user.npy").exists():
+            self.cmf_user = np.load(DEMO_DIR / "cmf_user.npy")
+            self.cmf_item = np.load(DEMO_DIR / "cmf_item.npy")
+            logger.info("Loaded CMF embeddings")
+
+        # NCF / NeuMF embeddings (optional — single-domain)
+        self.ncf_user: Optional[np.ndarray] = None
+        self.ncf_item: Optional[np.ndarray] = None
+        if (DEMO_DIR / "ncf_user.npy").exists():
+            self.ncf_user = np.load(DEMO_DIR / "ncf_user.npy")
+            self.ncf_item = np.load(DEMO_DIR / "ncf_item.npy")
+            logger.info("Loaded NCF/NeuMF embeddings")
+
+        # EMCDR embeddings (optional — cross-domain)
+        self.emcdr_user: Optional[np.ndarray] = None
+        self.emcdr_item: Optional[np.ndarray] = None
+        if (DEMO_DIR / "emcdr_user.npy").exists():
+            self.emcdr_user = np.load(DEMO_DIR / "emcdr_user.npy")
+            self.emcdr_item = np.load(DEMO_DIR / "emcdr_item.npy")
+            logger.info("Loaded EMCDR embeddings")
+
+        # Bi-TGCF embeddings (optional — cross-domain)
+        self.bi_tgcf_user: Optional[np.ndarray] = None
+        self.bi_tgcf_item: Optional[np.ndarray] = None
+        if (DEMO_DIR / "bi_tgcf_user.npy").exists():
+            self.bi_tgcf_user = np.load(DEMO_DIR / "bi_tgcf_user.npy")
+            self.bi_tgcf_item = np.load(DEMO_DIR / "bi_tgcf_item.npy")
+            logger.info("Loaded Bi-TGCF embeddings")
+
+        # Train interactions (for building per-user history)
+        raw_interactions: list[dict] = json.loads((DEMO_DIR / "train_interactions.json").read_text())
+        self.user_ratings: dict[str, list[dict]] = {}
+        for r in raw_interactions:
+            uid = r["user_external_id"]
+            self.user_ratings.setdefault(uid, []).append(r)
+
+        self.num_users = self.mf_user.shape[0]
+        self.num_items = self.mf_item.shape[0]
+
+        # Build runtime blocklist
+        self.blocked_indices: set[int] = set()
+        for item in self.items_list:
+            t = item.get("title", "").lower()
+            if item.get("domain") == "game":
+                if any(kw in t for kw in _BLOCK_KEYWORDS):
+                    self.blocked_indices.add(item["idx"])
+        if self.blocked_indices:
+            logger.info("Runtime blocklist: %d items blocked", len(self.blocked_indices))
+
+        self.loaded = True
+
+        # Count how many algo embeddings are available
+        algo_count = sum(1 for arr in [
+            self.lgcn_user, self.mf_user, self.cmf_user,
+            self.ncf_user, self.emcdr_user, self.bi_tgcf_user,
+        ] if arr is not None)
+        logger.info(
+            "Demo store loaded: %d users, %d items, %d/6 algo embeddings, content=%s",
+            self.num_users, self.num_items, algo_count, self.content_emb.shape,
+        )
+
+    # ── Convenience helpers ─────────────────────────────────────────────
+
+    def get_user_rated_items(self, user_ext_id: str) -> list[dict]:
+        """Return list of {item_external_id, rating} for a user."""
+        return self.user_ratings.get(user_ext_id, [])
+
+    def get_user_rated_item_indices(self, user_ext_id: str) -> set[int]:
+        """Return set of item indices the user has rated."""
+        indices = set()
+        for r in self.user_ratings.get(user_ext_id, []):
+            idx = self.item_to_idx.get(r["item_external_id"])
+            if idx is not None:
+                indices.add(idx)
+        return indices
+
+    def get_recent_liked_items(self, user_ext_id: str, n: int = 10, threshold: float = 3.5) -> list[tuple[int, float]]:
+        """Return (item_idx, rating) for recently liked items."""
+        ratings = self.user_ratings.get(user_ext_id, [])
+        liked = [(self.item_to_idx[r["item_external_id"]], r["rating"])
+                 for r in ratings
+                 if r["rating"] >= threshold and r["item_external_id"] in self.item_to_idx]
+        # Return most recent n
+        return liked[-n:]
+
+    def add_rating(self, user_ext_id: str, item_ext_id: str, rating: float) -> None:
+        """Add or update a rating in the in-memory store and update MF embeddings."""
+        ratings = self.user_ratings.setdefault(user_ext_id, [])
+        # Update existing rating if present
+        for r in ratings:
+            if r["item_external_id"] == item_ext_id:
+                r["rating"] = rating
+                break
+        else:
+            ratings.append({
+                "user_external_id": user_ext_id,
+                "item_external_id": item_ext_id,
+                "rating": rating,
+            })
+        # Online MF update (SGD step)
+        user_idx = self.user_to_idx.get(user_ext_id)
+        item_idx = self.item_to_idx.get(item_ext_id)
+        if user_idx is not None and item_idx is not None:
+            self._online_mf_update(user_idx, item_idx, rating)
+
+    def _online_mf_update(self, user_idx: int, item_idx: int, rating: float, lr: float = 0.01, reg: float = 0.001) -> None:
+        """Single SGD step to update MF user embedding for new rating."""
+        u = self.mf_user[user_idx]
+        v = self.mf_item[item_idx]
+        pred = u @ v + self.mf_user_bias[user_idx] + self.mf_item_bias[item_idx] + self.mf_global_bias
+        err = rating - pred
+        # Update user embedding and bias
+        self.mf_user[user_idx] += lr * (err * v - reg * u)
+        self.mf_user_bias[user_idx] += lr * (err - reg * self.mf_user_bias[user_idx])
+
+    def search_items(self, query: str, limit: int = 20) -> list[dict]:
+        """Simple substring search over item titles."""
+        q = query.lower()
+        results = []
+        for item in self.items_list:
+            if q in item["title"].lower():
+                results.append(item)
+                if len(results) >= limit:
+                    break
+        return results

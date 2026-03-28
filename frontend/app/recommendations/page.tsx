@@ -203,7 +203,9 @@ function RecommendationRowSection({ row, userId }: { row: RecommendationRow; use
   };
 
   const rowIcon: Record<string, string> = {
-    recent_content: "🎯", mf: "⚡", hybrid: "✨", recent_collab: "👥", lightgcn: "🧠",
+    mf: "⚡", ncf: "🧪", lightgcn: "🧠",
+    cmf: "🔗", emcdr: "🌉", bi_tgcf: "🔄",
+    content_similarity: "🎯", popular: "🔥",
   };
 
   return (

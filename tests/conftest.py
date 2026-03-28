@@ -27,7 +27,7 @@ def event_loop() -> Generator:
 @pytest_asyncio.fixture
 async def async_client() -> AsyncGenerator[AsyncClient, None]:
     """Provide an async test client for the FastAPI app."""
-    from app.main import app
+    from backend.main import app
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:

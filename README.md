@@ -55,37 +55,47 @@ Movies and games share the same embedding space. A user who loves sci-fi games g
 
 ## Project Structure
 
+The repository is organized into 3 main directories:
+
 ```
 MoviesGamesRecommender/
-├── app/                    # FastAPI backend
+├── frontend/               # Next.js frontend
+│   ├── app/                # Pages (home, browse, recommendations, profile)
+│   ├── components/         # Reusable UI components
+│   ├── hooks/              # Custom React hooks
+│   ├── lib/                # API client and utilities
+│   └── types/              # TypeScript interfaces
+│
+├── backend/                # FastAPI backend
 │   ├── api/                # API routes (users, items, ratings, recommendations, admin)
 │   ├── config/             # Settings and environment config
 │   ├── db/                 # Database session and initialization
+│   ├── demo/               # Demo app (lightweight FastAPI + in-memory store)
 │   ├── jobs/               # Background jobs (retrain, metadata refresh, scheduler)
 │   ├── models/             # SQLAlchemy ORM models
 │   ├── repositories/       # Data access layer
 │   ├── schemas/            # Pydantic request/response schemas
 │   ├── services/           # Business logic layer
+│   ├── static/             # Static HTML/CSS for legacy frontend
 │   └── utils/              # Logging, seeds, helpers
+│
 ├── ml/                     # Machine learning modules
 │   ├── data/               # Dataset loading, splitting, PyTorch datasets
 │   ├── evaluation/         # Metrics (NDCG, Recall, Precision, MAP) and evaluator
 │   ├── explainability/     # Recommendation explanation engine
 │   ├── features/           # Text embeddings, user features
 │   ├── graphs/             # Graph construction (PyG HeteroData)
-│   ├── models/             # GraphSAGE, Two-Tower, MF, Item CF, User CF, Popularity
+│   ├── ingestion/          # External data clients (TMDb, RAWG, scraper)
+│   ├── models/             # MF, NCF, LightGCN, CMF, EMCDR, Bi-TGCF
 │   ├── registry/           # File-based model version registry
 │   ├── retrieval/          # FAISS ANN index and unified retriever
-│   └── training/           # Training loops for GraphSAGE and Two-Tower
-├── ingestion/              # External data clients (TMDb, RAWG, scraper)
-├── frontend/               # Next.js frontend
-│   ├── app/                # Pages (home, browse, item detail, recommendations, profile, admin)
-│   ├── components/         # Reusable UI components
-│   ├── hooks/              # Custom React hooks
-│   ├── lib/                # API client and utilities
-│   └── types/              # TypeScript interfaces
-├── scripts/                # CLI scripts (download data, seed demo, run training)
+│   ├── scripts/            # Training & benchmark scripts
+│   └── training/           # Training utilities
+│
+├── data/                   # Processed datasets (parquet files)
+├── artifacts/              # Model artifacts, embeddings, plots
 ├── tests/                  # pytest test suite
+├── docs/                   # Documentation
 ├── requirements.txt        # Python dependencies
 └── pyproject.toml          # Project config (pytest, ruff, mypy)
 ```

@@ -13,7 +13,9 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import os
 import requests
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -479,11 +481,11 @@ def build_cross_domain_dataset(
     
     # Apply item deduplication before filtering
     logger.info("Applying item deduplication...")
-    import sys
-    import os
+    logger.info(f"Before dedup: {len(interactions)} interactions, {len(items)} items")
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
     from ml.data.item_dedup import deduplicate_dataset
     interactions, items = deduplicate_dataset(interactions, items)
+    logger.info(f"After dedup: {len(interactions)} interactions, {len(items)} items")
     
     # Apply filtering
     filtered_interactions = filter_users_and_items_with_min_reviews(interactions, min_user_interactions, min_item_interactions)
@@ -620,7 +622,7 @@ if __name__ == "__main__":
             min_item_interactions=20,
             max_reviews_per_domain=None,  # Load ALL available data (no limit)
             force_download=False,  # Use existing if available
-            force_reprocess=False,  # Use existing processed data
+            force_reprocess=True,  # Force reprocessing to see deduplication
         )
         
         logger.info(f"Successfully built Amazon 2023 dataset!")

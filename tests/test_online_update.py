@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from app.services.online_update_service import OnlineUserUpdateService
+from backend.services.online_update_service import OnlineUserUpdateService
 
 
 class TestOnlineUserUpdateService:

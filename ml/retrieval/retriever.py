@@ -2,7 +2,7 @@
 
 Flow:
 1. Look up or compute user embedding
-2. Pass through two-tower user tower (if available)
+2. Optionally transform via a projection model
 3. Query FAISS ANN index
 4. Apply domain filtering
 5. Return ranked item list
@@ -36,19 +36,19 @@ class Retriever:
         ann_index: FAISSIndex,
         user_embeddings: Optional[np.ndarray] = None,
         item_embeddings: Optional[np.ndarray] = None,
-        two_tower_model: Optional[object] = None,
+        projection_model: Optional[object] = None,
     ) -> None:
         """
         Args:
             ann_index: Built FAISS index.
             user_embeddings: Precomputed user embeddings (num_users, dim).
             item_embeddings: Item embeddings (for online user update).
-            two_tower_model: Optional TwoTowerModel for embedding transformation.
+            projection_model: Optional model with .compute_user_embedding() for query transformation.
         """
         self.ann_index = ann_index
         self.user_embeddings = user_embeddings
         self.item_embeddings = item_embeddings
-        self.two_tower_model = two_tower_model
+        self.projection_model = projection_model
 
     def retrieve(
         self,
@@ -78,9 +78,9 @@ class Retriever:
         else:
             raise ValueError("Must provide either user_idx or user_embedding")
 
-        # Transform through two-tower user tower if available
-        if self.two_tower_model is not None:
-            query = self.two_tower_model.compute_user_embedding(query)
+        # Transform through projection model if available
+        if self.projection_model is not None:
+            query = self.projection_model.compute_user_embedding(query)
 
         # Search ANN index
         results = self.ann_index.search(

@@ -160,93 +160,71 @@ class Evaluator:
         """
         results: dict[str, Any] = {}
 
-        # Popularity baseline
-        try:
-            from ml.models.popularity import PopularityModel
-            pop = PopularityModel()
-            pop.load(config.checkpoint_dir / "popularity")
-
-            def pop_recommend(uid, top_k, exclude):
-                return pop.recommend(top_k=top_k, exclude_items=exclude)
-
-            results["popularity"] = self.evaluate_model("Popularity", pop_recommend)
-            results["popularity_movies"] = self.evaluate_model(
-                "Popularity(movies)", pop_recommend, domain="movie"
-            )
-            results["popularity_games"] = self.evaluate_model(
-                "Popularity(games)", pop_recommend, domain="game"
-            )
-        except Exception as e:
-            logger.warning("Popularity evaluation skipped: %s", e)
-
-        # Matrix Factorization
+        # MF
         try:
             from ml.models.matrix_factorization import MatrixFactorization
             mf = MatrixFactorization(0, 0)
             mf.load(config.checkpoint_dir / "mf")
-
             def mf_recommend(uid, top_k, exclude):
                 return mf.recommend(uid, top_k=top_k, exclude_items=exclude)
-
             results["mf"] = self.evaluate_model("MF", mf_recommend)
-            results["mf_movies"] = self.evaluate_model("MF(movies)", mf_recommend, domain="movie")
-            results["mf_games"] = self.evaluate_model("MF(games)", mf_recommend, domain="game")
         except Exception as e:
             logger.warning("MF evaluation skipped: %s", e)
 
-        # Item CF
+        # NCF / NeuMF
         try:
-            from ml.models.item_cf import ItemBasedCF
-            icf = ItemBasedCF()
-            icf.load(config.checkpoint_dir / "item_cf")
-
-            def icf_recommend(uid, top_k, exclude):
-                return icf.recommend(uid, top_k=top_k, exclude_items=exclude)
-
-            results["item_cf"] = self.evaluate_model("ItemCF", icf_recommend)
+            from ml.models.ncf import NCF
+            ncf = NCF(0, 0)
+            ncf.load(config.checkpoint_dir / "ncf")
+            def ncf_recommend(uid, top_k, exclude):
+                return ncf.recommend(uid, top_k=top_k, exclude_items=exclude)
+            results["ncf"] = self.evaluate_model("NCF", ncf_recommend)
         except Exception as e:
-            logger.warning("ItemCF evaluation skipped: %s", e)
+            logger.warning("NCF evaluation skipped: %s", e)
 
-        # User CF
+        # LightGCN
         try:
-            from ml.models.user_cf import UserBasedCF
-            ucf = UserBasedCF()
-            ucf.load(config.checkpoint_dir / "user_cf")
-
-            def ucf_recommend(uid, top_k, exclude):
-                return ucf.recommend(uid, top_k=top_k, exclude_items=exclude)
-
-            results["user_cf"] = self.evaluate_model("UserCF", ucf_recommend)
+            from ml.models.lightgcn import LightGCN
+            lgcn = LightGCN(0, 0)
+            lgcn.load(config.checkpoint_dir / "lightgcn")
+            def lgcn_recommend(uid, top_k, exclude):
+                return lgcn.recommend(uid, top_k=top_k, exclude_items=exclude)
+            results["lightgcn"] = self.evaluate_model("LightGCN", lgcn_recommend)
         except Exception as e:
-            logger.warning("UserCF evaluation skipped: %s", e)
+            logger.warning("LightGCN evaluation skipped: %s", e)
 
-        # Hybrid (FAISS retriever)
+        # CMF
         try:
-            from ml.retrieval.retriever import Retriever
-            # Use final (two-tower transformed) item embeddings if available
-            item_emb_path = config.embedding_cache_dir / "final_item_embeddings.npy"
-            if not item_emb_path.exists():
-                item_emb_path = config.embedding_cache_dir / "item_embeddings.npy"
-            retriever = Retriever.load(
-                index_path=config.index_dir / "faiss",
-                user_embeddings_path=config.embedding_cache_dir / "user_embeddings.npy",
-                item_embeddings_path=item_emb_path,
-            )
-
-            def hybrid_recommend(uid, top_k, exclude):
-                return retriever.retrieve(
-                    user_idx=uid, top_k=top_k, exclude_items=exclude
-                )
-
-            results["hybrid"] = self.evaluate_model("Hybrid", hybrid_recommend)
-            results["hybrid_movies"] = self.evaluate_model(
-                "Hybrid(movies)", hybrid_recommend, domain="movie"
-            )
-            results["hybrid_games"] = self.evaluate_model(
-                "Hybrid(games)", hybrid_recommend, domain="game"
-            )
+            from ml.models.cmf import CMF
+            cmf = CMF(0, 0)
+            cmf.load(config.checkpoint_dir / "cmf")
+            def cmf_recommend(uid, top_k, exclude):
+                return cmf.recommend(uid, top_k=top_k, exclude_items=exclude)
+            results["cmf"] = self.evaluate_model("CMF", cmf_recommend)
         except Exception as e:
-            logger.warning("Hybrid evaluation skipped: %s", e)
+            logger.warning("CMF evaluation skipped: %s", e)
+
+        # EMCDR
+        try:
+            from ml.models.emcdr import EMCDR
+            emcdr = EMCDR(0, 0)
+            emcdr.load(config.checkpoint_dir / "emcdr")
+            def emcdr_recommend(uid, top_k, exclude):
+                return emcdr.recommend(uid, top_k=top_k, exclude_items=exclude)
+            results["emcdr"] = self.evaluate_model("EMCDR", emcdr_recommend)
+        except Exception as e:
+            logger.warning("EMCDR evaluation skipped: %s", e)
+
+        # Bi-TGCF
+        try:
+            from ml.models.bi_tgcf import BiTGCF
+            bt = BiTGCF(0, 0)
+            bt.load(config.checkpoint_dir / "bi_tgcf")
+            def bt_recommend(uid, top_k, exclude):
+                return bt.recommend(uid, top_k=top_k, exclude_items=exclude)
+            results["bi_tgcf"] = self.evaluate_model("Bi-TGCF", bt_recommend)
+        except Exception as e:
+            logger.warning("Bi-TGCF evaluation skipped: %s", e)
 
         return results
 

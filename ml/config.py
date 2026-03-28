@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from app.config.settings import get_settings
+from backend.config.settings import get_settings
 
 
 @dataclass
@@ -25,37 +25,44 @@ class MLConfig:
     embedding_model: str = "all-MiniLM-L6-v2"
     embedding_dim: int = 384
 
-    # GraphSAGE
-    graphsage_hidden_dim: int = 256
-    graphsage_out_dim: int = 128
-    graphsage_num_layers: int = 2
-    graphsage_dropout: float = 0.3
-    graphsage_lr: float = 0.001
-    graphsage_epochs: int = 50
-
-    # Two-Tower
-    two_tower_hidden_dim: int = 256
-    two_tower_out_dim: int = 128
-    two_tower_lr: float = 0.001
-    two_tower_epochs: int = 30
-    two_tower_batch_size: int = 512
-    two_tower_neg_samples: int = 5
-
-    # ANN
-    ann_backend: Literal["faiss", "annoy"] = "faiss"
-    ann_nlist: int = 100
-    ann_nprobe: int = 10
-    ann_top_k: int = 50
-
     # Matrix Factorization
     mf_embedding_dim: int = 64
     mf_lr: float = 0.01
-    mf_epochs: int = 30
+    mf_epochs: int = 80
     mf_reg_lambda: float = 0.01
 
-    # Collaborative Filtering
-    cf_num_neighbors: int = 50
-    cf_similarity: Literal["cosine", "pearson"] = "cosine"
+    # NCF / NeuMF
+    ncf_gmf_dim: int = 32
+    ncf_mlp_dim: int = 32
+    ncf_epochs: int = 20
+    ncf_lr: float = 0.001
+    ncf_num_negatives: int = 4
+
+    # LightGCN
+    lgcn_embedding_dim: int = 64
+    lgcn_n_layers: int = 3
+    lgcn_epochs: int = 300
+    lgcn_lr: float = 0.001
+    lgcn_reg_lambda: float = 1e-4
+
+    # CMF
+    cmf_embedding_dim: int = 64
+    cmf_epochs: int = 80
+    cmf_lr: float = 0.005
+
+    # EMCDR
+    emcdr_embedding_dim: int = 64
+    emcdr_epochs_mf: int = 30
+    emcdr_epochs_map: int = 50
+    emcdr_lr: float = 0.01
+    emcdr_lr_map: float = 0.001
+
+    # Bi-TGCF
+    bi_tgcf_embedding_dim: int = 64
+    bi_tgcf_n_layers: int = 2
+    bi_tgcf_epochs: int = 200
+    bi_tgcf_lr: float = 0.001
+    bi_tgcf_align_lambda: float = 0.1
 
     @classmethod
     def from_settings(cls) -> MLConfig:
@@ -68,22 +75,6 @@ class MLConfig:
             data_dir=s.data_path,
             embedding_model=s.embedding_model,
             embedding_dim=s.embedding_dim,
-            graphsage_hidden_dim=s.graphsage_hidden_dim,
-            graphsage_out_dim=s.graphsage_out_dim,
-            graphsage_num_layers=s.graphsage_num_layers,
-            graphsage_dropout=s.graphsage_dropout,
-            graphsage_lr=s.graphsage_lr,
-            graphsage_epochs=s.graphsage_epochs,
-            two_tower_hidden_dim=s.two_tower_hidden_dim,
-            two_tower_out_dim=s.two_tower_out_dim,
-            two_tower_lr=s.two_tower_lr,
-            two_tower_epochs=s.two_tower_epochs,
-            two_tower_batch_size=s.two_tower_batch_size,
-            two_tower_neg_samples=s.two_tower_neg_samples,
-            ann_backend=s.ann_backend,
-            ann_nlist=s.ann_nlist,
-            ann_nprobe=s.ann_nprobe,
-            ann_top_k=s.ann_top_k,
         )
 
     @property
