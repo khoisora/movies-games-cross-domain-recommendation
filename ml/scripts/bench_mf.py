@@ -28,7 +28,7 @@ def main() -> None:
     # Train
     t0 = time.time()
     mf = MatrixFactorization(num_users, num_items, embedding_dim=64, device=device)
-    mf.fit(train_df, user_to_idx, item_to_idx, epochs=60, lr=0.005, reg_lambda=0.01, batch_size=4096)
+    mf.fit(train_df, user_to_idx, item_to_idx, epochs=100, lr=0.005, reg_lambda=0.01, batch_size=4096)
     train_time = time.time() - t0
 
     # Evaluate

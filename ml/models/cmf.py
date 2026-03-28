@@ -208,11 +208,37 @@ class CMF:
         return self._item_emb_cache
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
-        assert self._item_emb_cache is not None
-        u = self._user_emb_cache[user_idx]
-        if item_indices is None:
-            return self._item_emb_cache @ u
-        return self._item_emb_cache[item_indices] @ u
+        """Use full CMF model for better predictions."""
+        assert self.model is not None, "Model not trained"
+        self.model.eval()
+        with torch.no_grad():
+            user_tensor = torch.tensor([user_idx], dtype=torch.long, device=self.device)
+            
+            if item_indices is None:
+                # Predict for all items using unified scoring
+                item_tensor = torch.arange(self.num_items, dtype=torch.long, device=self.device)
+                user_tensor = user_tensor.expand(self.num_items)
+                
+                # Get scores from both domains and average
+                scores = torch.zeros(self.num_items, device=self.device)
+                for domain in self.model.domains:
+                    domain_scores = self.model(user_tensor, item_tensor, domain)
+                    scores += domain_scores
+                scores = scores / len(self.model.domains)
+                
+            else:
+                # Predict for specific items
+                item_tensor = torch.tensor(item_indices, dtype=torch.long, device=self.device)
+                user_tensor = user_tensor.expand(len(item_indices))
+                
+                # Get scores from both domains and average
+                scores = torch.zeros(len(item_indices), device=self.device)
+                for domain in self.model.domains:
+                    domain_scores = self.model(user_tensor, item_tensor, domain)
+                    scores += domain_scores
+                scores = scores / len(self.model.domains)
+                
+        return scores.cpu().numpy()
 
     def recommend(
         self,

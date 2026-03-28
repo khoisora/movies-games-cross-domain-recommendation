@@ -24,7 +24,7 @@ def main() -> None:
     emcdr = EMCDR(num_users=num_users, num_items=num_items, embedding_dim=64, device=device)
     emcdr.fit(
         train_df, user_to_idx, item_to_idx,
-        epochs_mf=30, epochs_map=30, lr=0.01, lr_map=0.001, batch_size=4096,
+        epochs_mf=300, epochs_map=300, lr=0.01, lr_map=0.001, batch_size=4096,
     )
     train_time = time.time() - t0
 

@@ -139,6 +139,11 @@ class MatrixFactorization:
         )
 
         self.training_losses = []
+        best_loss = float('inf')
+        patience_counter = 0
+        patience = 10  # Early stopping patience
+        min_delta = 1e-4  # Minimum improvement threshold
+        
         for epoch in range(1, epochs + 1):
             self.model.train()
             epoch_loss = 0.0
@@ -162,10 +167,27 @@ class MatrixFactorization:
             avg_loss = epoch_loss / max(n_batches, 1)
             self.training_losses.append(avg_loss)
 
-            if epoch % max(1, epochs // 5) == 0 or epoch == 1:
-                logger.info("MF Epoch %d/%d | Loss: %.4f", epoch, epochs, avg_loss)
+            # Early stopping logic
+            if avg_loss < best_loss - min_delta:
+                best_loss = avg_loss
+                patience_counter = 0
+                # Save best model state
+                best_model_state = {k: v.cpu().clone() for k, v in self.model.state_dict().items()}
+            else:
+                patience_counter += 1
 
-        logger.info("MF training complete. Final loss: %.4f", self.training_losses[-1])
+            if epoch % max(1, epochs // 5) == 0 or epoch == 1:
+                logger.info("MF Epoch %d/%d | Loss: %.4f | Patience: %d/%d", 
+                           epoch, epochs, avg_loss, patience_counter, patience)
+
+            # Early stopping
+            if patience_counter >= patience:
+                logger.info("MF Early stopping at epoch %d (patience reached)", epoch)
+                # Restore best model
+                self.model.load_state_dict(best_model_state)
+                break
+
+        logger.info("MF training complete. Best loss: %.4f", best_loss)
         return {"final_loss": self.training_losses[-1]}
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:

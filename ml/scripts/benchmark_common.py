@@ -25,10 +25,10 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
-PROCESSED_DIR = Path("data/amazon_2023/processed")
-DEMO_DIR = Path("artifacts/demo")
-RESULTS_DIR = Path("artifacts/results")      # per-model result JSONs go here
-PLOT_DIR = Path("artifacts/plots")
+PROCESSED_DIR = Path("../../data/amazon_2023/processed")
+DEMO_DIR = Path("../../artifacts/demo")
+RESULTS_DIR = Path("../../artifacts/results")      # per-model result JSONs go here
+PLOT_DIR = Path("../../artifacts/plots")
 K_VALUES = [5, 10, 20]
 POSITIVE_THRESHOLD = 3.5
 SEED = 42

@@ -259,11 +259,20 @@ class NCF:
         return self._item_emb_cache
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
-        assert self._item_emb_cache is not None
-        u = self._user_emb_cache[user_idx]
-        if item_indices is None:
-            return self._item_emb_cache @ u
-        return self._item_emb_cache[item_indices] @ u
+        """Use full NCF model for accurate predictions (slower but correct)."""
+        self.model.eval()
+        with torch.no_grad():
+            if item_indices is None:
+                # Predict for all items
+                user_tensor = torch.tensor([user_idx] * self.num_items, dtype=torch.long, device=self.device)
+                item_tensor = torch.tensor(list(range(self.num_items)), dtype=torch.long, device=self.device)
+                predictions = self.model(user_tensor, item_tensor).cpu().numpy()
+            else:
+                # Predict for specific items
+                user_tensor = torch.tensor([user_idx] * len(item_indices), dtype=torch.long, device=self.device)
+                item_tensor = torch.tensor(item_indices, dtype=torch.long, device=self.device)
+                predictions = self.model(user_tensor, item_tensor).cpu().numpy()
+        return predictions
 
     def recommend(
         self,

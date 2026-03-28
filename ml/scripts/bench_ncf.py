@@ -27,7 +27,7 @@ def main() -> None:
     )
     ncf.fit(
         train_df, user_to_idx, item_to_idx,
-        epochs=20, lr=0.001, batch_size=1024, num_negatives=4,
+        epochs=25, lr=0.001, batch_size=1024, num_negatives=4,
     )
     train_time = time.time() - t0
 

@@ -227,6 +227,7 @@ class BiTGCF:
         domain_user_arr: dict[str, torch.Tensor] = {}
         domain_item_arr: dict[str, torch.Tensor] = {}
         domain_positives: dict[str, dict[int, set[int]]] = {}
+        domain_neg_pools: dict[str, np.ndarray] = {}
 
         for domain in domains:
             df_d = interactions[
@@ -249,6 +250,14 @@ class BiTGCF:
             domain_user_arr[domain] = torch.tensor(u_arr, dtype=torch.long, device=self.device)
             domain_item_arr[domain] = torch.tensor(i_arr, dtype=torch.long, device=self.device)
             domain_positives[domain] = positives
+            
+            # Pre-compute negative pools for efficient sampling
+            all_pos_items = set()
+            for pos_set in positives.values():
+                all_pos_items.update(pos_set)
+            all_items = set(range(self.num_items))
+            neg_pool = np.array(list(all_items - all_pos_items), dtype=np.int64)
+            domain_neg_pools[domain] = neg_pool
 
         self.model.build_graphs(domain_edges, self.device)
 
@@ -293,17 +302,13 @@ class BiTGCF:
                 if len(u_t) == 0:
                     continue
 
-                # Sample negatives
-                neg_arr = np.random.randint(0, self.num_items, size=len(u_t))
-                for j in range(len(neg_arr)):
-                    uid = int(u_t[j])
-                    pos = domain_positives[domain].get(uid, set())
-                    if int(neg_arr[j]) in pos:
-                        for _ in range(50):
-                            c = int(np.random.randint(0, self.num_items))
-                            if c not in pos:
-                                neg_arr[j] = c
-                                break
+                # Ultra-efficient negative sampling - O(1) per sample
+                neg_pool = domain_neg_pools[domain]
+                if len(neg_pool) > 0:
+                    neg_arr = np.random.choice(neg_pool, size=len(u_t), replace=True)
+                else:
+                    # Fallback if no negatives available
+                    neg_arr = np.random.randint(0, self.num_items, size=len(u_t))
                 neg_t = torch.tensor(neg_arr, dtype=torch.long, device=self.device)
 
                 u = user_emb[u_t]
@@ -370,11 +375,43 @@ class BiTGCF:
         return self._item_emb_cache
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
-        assert self._item_emb_cache is not None
-        u = self._user_emb_cache[user_idx]
-        if item_indices is None:
-            return self._item_emb_cache @ u
-        return self._item_emb_cache[item_indices] @ u
+        """Use full Bi-TGCF model for better predictions with domain scoring."""
+        assert self.model is not None, "Model not trained"
+        self.model.eval()
+        with torch.no_grad():
+            # Get domain embeddings after transfer
+            domain_embs = self.model()
+            
+            if item_indices is None:
+                # Predict for all items using unified scoring
+                item_tensor = torch.arange(self.num_items, dtype=torch.long, device=self.device)
+                scores = torch.zeros(self.num_items, device=self.device)
+                
+                # Average scores across all domains
+                for domain, (user_emb, item_emb) in domain_embs.items():
+                    user_tensor = torch.tensor([user_idx], dtype=torch.long, device=self.device)
+                    user_scores = user_emb[user_tensor]  # (1, dim)
+                    item_scores = item_emb[item_tensor]  # (num_items, dim)
+                    domain_scores = (item_scores @ user_scores.T).squeeze()  # (num_items,)
+                    scores += domain_scores
+                
+                scores = scores / len(domain_embs)
+                return scores.cpu().numpy()
+            else:
+                # Predict for specific items
+                item_tensor = torch.tensor(item_indices, dtype=torch.long, device=self.device)
+                scores = torch.zeros(len(item_indices), device=self.device)
+                
+                # Average scores across all domains
+                for domain, (user_emb, item_emb) in domain_embs.items():
+                    user_tensor = torch.tensor([user_idx], dtype=torch.long, device=self.device)
+                    user_scores = user_emb[user_tensor]  # (1, dim)
+                    item_scores = item_emb[item_tensor]  # (len(items), dim)
+                    domain_scores = (item_scores @ user_scores.T).squeeze()  # (len(items),)
+                    scores += domain_scores
+                
+                scores = scores / len(domain_embs)
+                return scores.cpu().numpy()
 
     def recommend(
         self,

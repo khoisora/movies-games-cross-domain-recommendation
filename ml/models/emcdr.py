@@ -262,11 +262,37 @@ class EMCDR:
         return self._item_emb_cache
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
-        assert self._item_emb_cache is not None
-        u = self._user_emb_cache[user_idx]
+        """Use full EMCDR models for better predictions."""
         if item_indices is None:
-            return self._item_emb_cache @ u
-        return self._item_emb_cache[item_indices] @ u
+            # Predict for all items using ensemble of domain models
+            item_tensor = torch.arange(self.num_items, dtype=torch.long, device=self.device)
+            scores = torch.zeros(self.num_items, device=self.device)
+            
+            for domain in self.domains:
+                model = self.domain_models[domain]
+                model.eval()
+                with torch.no_grad():
+                    user_tensor = torch.tensor([user_idx] * self.num_items, dtype=torch.long, device=self.device)
+                    domain_scores = model(user_tensor, item_tensor)
+                    scores += domain_scores
+            
+            scores = scores / len(self.domains)
+            return scores.cpu().numpy()
+        else:
+            # Predict for specific items
+            item_tensor = torch.tensor(item_indices, dtype=torch.long, device=self.device)
+            scores = torch.zeros(len(item_indices), device=self.device)
+            
+            for domain in self.domains:
+                model = self.domain_models[domain]
+                model.eval()
+                with torch.no_grad():
+                    user_tensor = torch.tensor([user_idx] * len(item_indices), dtype=torch.long, device=self.device)
+                    domain_scores = model(user_tensor, item_tensor)
+                    scores += domain_scores
+            
+            scores = scores / len(self.domains)
+            return scores.cpu().numpy()
 
     def recommend(
         self,

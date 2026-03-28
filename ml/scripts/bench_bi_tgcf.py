@@ -27,7 +27,7 @@ def main() -> None:
     )
     bi_tgcf.fit(
         train_df, user_to_idx, item_to_idx,
-        epochs=60, lr=0.001, reg_lambda=1e-4, align_lambda=0.1,
+        epochs=200, lr=0.001, reg_lambda=1e-4, align_lambda=0.01,
     )
     train_time = time.time() - t0
 

@@ -25,7 +25,7 @@ def main() -> None:
         num_users=num_users, num_items=num_items,
         embedding_dim=64, n_layers=3, device=device,
     )
-    lgcn.fit(train_df, user_to_idx, item_to_idx, epochs=60, lr=0.001, reg_lambda=1e-4)
+    lgcn.fit(train_df, user_to_idx, item_to_idx, epochs=2400, lr=0.001, reg_lambda=1e-4)
     train_time = time.time() - t0
 
     # Evaluate

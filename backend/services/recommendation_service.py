@@ -1,45 +1,81 @@
-"""Recommendation service — orchestrates retrieval and explanation."""
-
-from __future__ import annotations
+"""Recommendation service using SQLite and trained model artifacts."""
 
 import logging
-from pathlib import Path
-from typing import Optional
-
 import numpy as np
-from sqlalchemy.ext.asyncio import AsyncSession
+import pandas as pd
+from pathlib import Path
+from typing import List, Dict, Any, Optional
+from sklearn.metrics.pairwise import cosine_similarity
 
-from backend.config.settings import get_settings
-from backend.repositories.item_repo import ItemRepository
-from backend.repositories.rating_repo import RatingRepository
-from backend.schemas.recommendation import (
-    ExplanationDetail,
-    RecommendationItem,
-    RecommendationResponse,
-)
+from backend.db.database import db_service
 
 logger = logging.getLogger(__name__)
 
-# Module-level cache for loaded retriever (singleton across requests)
-_retriever_cache: dict = {}
-
-
 class RecommendationService:
-    """Generates recommendations using the active model pipeline.
-
-    This service is the main entry point for recommendation requests.
-    It coordinates:
-    1. User embedding lookup / computation
-    2. ANN retrieval via FAISS
-    3. Filtering (already rated items, domain)
-    4. Explanation generation
-    5. Graceful fallback to popularity when ML artifacts are unavailable
-    """
-
-    def __init__(self, db: AsyncSession) -> None:
-        self.db = db
-        self.item_repo = ItemRepository(db)
-        self.rating_repo = RatingRepository(db)
+    """Service for generating recommendations using trained models and SQLite."""
+    
+    def __init__(self, artifacts_dir: str = "artifacts/demo"):
+        self.artifacts_dir = Path(artifacts_dir)
+        self.user_to_idx = None
+        self.idx_to_item = None
+        self.item_to_idx = None
+        self.embeddings = {}
+        self._load_mappings()
+        self._load_embeddings()
+    
+    def _load_mappings(self):
+        """Load user and item mappings."""
+        try:
+            # Load mappings from demo artifacts
+            mappings_file = self.artifacts_dir / "mappings.json"
+            if mappings_file.exists():
+                import json
+                with open(mappings_file, 'r') as f:
+                    mappings = json.load(f)
+                    self.user_to_idx = mappings.get('user_to_idx', {})
+                    self.idx_to_item = {int(k): v for k, v in mappings.get('idx_to_item', {}).items()}
+                    self.item_to_idx = {v: k for k, v in self.idx_to_item.items()}
+                    logger.info(f"Loaded mappings: {len(self.user_to_idx)} users, {len(self.idx_to_item)} items")
+            else:
+                logger.warning("Mappings file not found, using database fallback")
+                self._create_mappings_from_db()
+        except Exception as e:
+            logger.error(f"Failed to load mappings: {e}")
+            self._create_mappings_from_db()
+    
+    def _create_mappings_from_db(self):
+        """Create mappings from database as fallback."""
+        users = db_service.get_users(limit=10000)  # Limit for performance
+        items = db_service.get_items(limit=10000)
+        
+        self.user_to_idx = {user['external_id']: idx for idx, user in enumerate(users)}
+        self.idx_to_item = {idx: item['external_id'] for idx, item in enumerate(items)}
+        self.item_to_idx = {item['external_id']: idx for idx, item in enumerate(items)}
+        
+        logger.info(f"Created DB mappings: {len(self.user_to_idx)} users, {len(self.idx_to_item)} items")
+    
+    def _load_embeddings(self):
+        """Load trained model embeddings."""
+        models = ['mf', 'ncf', 'lightgcn', 'cmf', 'emcdr']
+        
+        for model in models:
+            try:
+                user_emb_file = self.artifacts_dir / f"{model}_user.npy"
+                item_emb_file = self.artifacts_dir / f"{model}_item.npy"
+                
+                if user_emb_file.exists() and item_emb_file.exists():
+                    user_embeddings = np.load(user_emb_file)
+                    item_embeddings = np.load(item_emb_file)
+                    
+                    self.embeddings[model] = {
+                        'user': user_embeddings,
+                        'item': item_embeddings
+                    }
+                    logger.info(f"Loaded {model} embeddings: users={user_embeddings.shape[0]}, items={item_embeddings.shape[0]}")
+                else:
+                    logger.warning(f"Embeddings not found for {model}")
+            except Exception as e:
+                logger.error(f"Failed to load {model} embeddings: {e}")
 
     async def get_recommendations(
         self,
