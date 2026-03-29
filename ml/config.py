@@ -50,13 +50,7 @@ class MLConfig:
     cmf_epochs: int = 80
     cmf_lr: float = 0.005
 
-    # EMCDR
-    emcdr_embedding_dim: int = 64
-    emcdr_epochs_mf: int = 30
-    emcdr_epochs_map: int = 50
-    emcdr_lr: float = 0.01
-    emcdr_lr_map: float = 0.001
-
+    
     # Bi-TGCF
     bi_tgcf_embedding_dim: int = 64
     bi_tgcf_n_layers: int = 2

@@ -25,10 +25,13 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
-PROCESSED_DIR = Path("../../data/amazon_2023/processed")
-DEMO_DIR = Path("../../artifacts/demo")
-RESULTS_DIR = Path("../../artifacts/results")      # per-model result JSONs go here
-PLOT_DIR = Path("../../artifacts/plots")
+# Get absolute path from script location
+SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SCRIPT_DIR.parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "ml" / "data" / "amazon_2023" / "processed"
+DEMO_DIR = PROJECT_ROOT / "artifacts" / "demo"
+RESULTS_DIR = PROJECT_ROOT / "artifacts" / "results"      # per-model result JSONs go here
+PLOT_DIR = PROJECT_ROOT / "artifacts" / "plots"
 K_VALUES = [5, 10, 20]
 POSITIVE_THRESHOLD = 3.5
 SEED = 42
@@ -52,30 +55,43 @@ ALGORITHMS = {
         "color": "#E45756",
         "label": "LightGCN",
     },
+    "Two-Tower": {
+        "category": "single-domain",
+        "order": 4,
+        "color": "#440154",
+        "label": "Two-Tower",
+    },
+    "DeepFM": {
+        "category": "single-domain",
+        "order": 5,
+        "color": "#2E91E5",
+        "label": "DeepFM",
+    },
     "CMF": {
         "category": "cross-domain",
-        "order": 4,
+        "order": 6,
         "color": "#72B7B2",
         "label": "CMF (Collective MF)",
     },
-    "EMCDR": {
-        "category": "cross-domain",
-        "order": 5,
-        "color": "#54A24B",
-        "label": "EMCDR",
-    },
     "Bi-TGCF": {
         "category": "cross-domain",
-        "order": 6,
+        "order": 7,
         "color": "#B279A2",
         "label": "Bi-TGCF",
+    },
+    "DeepAPF": {
+        "category": "cross-domain",
+        "order": 8,
+        "color": "#1F77B4",
+        "label": "DeepAPF",
     },
 }
 
 
 # ── Data loading ─────────────────────────────────────────────────────────────
 
-def load_and_split(domain: str | None = None, cross_domain_only: bool = False) -> tuple[
+def load_and_split(domain: str | None = None, cross_domain_only: bool = False, 
+                   max_interactions: int | None = None) -> tuple[
     pd.DataFrame, pd.DataFrame, pd.DataFrame,
     dict[str, int], dict[str, int], dict[int, str], str,
 ]:
@@ -85,6 +101,7 @@ def load_and_split(domain: str | None = None, cross_domain_only: bool = False) -
         domain: If None, load all interactions. 
                 If "movie" or "game", load only that domain (single-domain).
         cross_domain_only: If True, load only cross-domain users (for cross-domain models).
+        max_interactions: If set, limit to this many interactions for faster benchmarks.
 
     Returns:
         (train_df, val_df, test_df, user_to_idx, item_to_idx, idx_to_item, device)
@@ -99,12 +116,24 @@ def load_and_split(domain: str | None = None, cross_domain_only: bool = False) -
         interactions = pd.read_parquet(PROCESSED_DIR / "interactions.parquet")
         logger.info("Loaded all interactions: %d", len(interactions))
     
-    # Filter by domain if specified (for single-domain models)
+    # 1) Filter by domain FIRST (before sampling) so we keep density
     if domain is not None:
         original_count = len(interactions)
         interactions = interactions[interactions["domain"] == domain].copy()
         logger.info("Filtered to %s domain: %d interactions (was %d)", 
                    domain, len(interactions), original_count)
+
+    # 2) Sample AFTER filtering to keep density
+    if max_interactions is not None and len(interactions) > max_interactions:
+        # Sample users (not random rows) to keep per-user history intact
+        all_users = interactions["user_external_id"].unique()
+        rng = np.random.RandomState(SEED)
+        target_users = max_interactions // 10  # Assume avg 10 interactions per user
+        if target_users < len(all_users):
+            sampled_users = rng.choice(all_users, size=target_users, replace=False)
+            interactions = interactions[interactions["user_external_id"].isin(sampled_users)].copy()
+        logger.info("Sampled to %d interactions (%d users) for faster benchmarks",
+                   len(interactions), interactions["user_external_id"].nunique())
 
     # Build mappings
     all_users = sorted(interactions["user_external_id"].unique())
@@ -116,7 +145,7 @@ def load_and_split(domain: str | None = None, cross_domain_only: bool = False) -
 
     # Split
     np.random.seed(SEED)
-    train_df, val_df, test_df = leave_last_out_split(interactions, n_val=1, n_test=1)
+    train_df, val_df, test_df = leave_last_out_split(interactions)
     logger.info("Split: train=%d, val=%d, test=%d", len(train_df), len(val_df), len(test_df))
 
     # Device

@@ -320,7 +320,7 @@ def main() -> None:
     item_to_idx = {it: i for i, it in enumerate(all_items)}
     idx_to_item = {i: it for it, i in item_to_idx.items()}
 
-    train_df, val_df, test_df = leave_last_out_split(interactions, n_val=1, n_test=1)
+    train_df, val_df, test_df = leave_last_out_split(interactions)
 
     logger.info("Dataset: %d interactions, %d users, %d items",
                 len(interactions), len(all_users), len(all_items))

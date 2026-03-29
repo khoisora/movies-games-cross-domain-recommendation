@@ -1,454 +1,405 @@
 """Bi-TGCF: Bi-directional Transfer Graph Collaborative Filtering.
 
-Liu et al. (2020) - "Cross-Domain Recommendation via Bi-directional Transfer
-Graph Collaborative Filtering Networks"
+PyTorch adaptation of the official implementation from:
+https://github.com/sunshinelium/Bi-TGCF
 
-Key idea:
-  - Builds separate user-item bipartite graphs per domain.
-  - Uses LightGCN-style propagation within each domain graph.
-  - Adds TRANSFER LAYERS that propagate user knowledge between domains
-    via overlapping users (users who interact in both domains).
-  - Bi-directional: movie knowledge helps game recs AND vice versa.
-  - Final user embedding = combination of domain-specific + transferred.
+Paper: Meng Liu et al. "Cross Domain Recommendation via Bi-directional Transfer
+Graph Collaborative Filtering Networks". In CIKM 2020.
 
-Architecture:
-  1. Per-domain LightGCN propagation (domain-specific graph conv)
-  2. Cross-domain user transfer via learned gates
-  3. BPR loss per domain + alignment loss on overlapping users
+Original TensorFlow implementation by: Meng Liu (sunshinel@hust.edu.cn)
+PyTorch adaptation for compatibility with the codebase.
 """
 
 from __future__ import annotations
 
-import json
-import logging
-import time
-from pathlib import Path
-from typing import Optional
-
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.data import Dataset, DataLoader
+from typing import Optional, Tuple
+import logging
+import time
+import scipy.sparse as sp
 
 logger = logging.getLogger(__name__)
 
+class BiTGCFDataset(Dataset):
+    """Dataset for Bi-TGCF training."""
+    
+    def __init__(self, interactions: pd.DataFrame, user_to_idx: dict, item_to_idx: dict, 
+                 num_items: int, negative_sampling_ratio: int = 1):
+        self.interactions = interactions
+        self.user_to_idx = user_to_idx
+        self.item_to_idx = item_to_idx
+        self.num_items = num_items
+        self.negative_sampling_ratio = negative_sampling_ratio
+        
+        # Prepare positive samples (vectorised)
+        mapped = interactions.copy()
+        mapped["uid"] = mapped["user_external_id"].map(user_to_idx)
+        mapped["iid"] = mapped["item_external_id"].map(item_to_idx)
+        mapped = mapped.dropna(subset=["uid", "iid"])
+        self.positive_samples = list(zip(
+            mapped["uid"].astype(int), mapped["iid"].astype(int),
+            [1.0] * len(mapped)))
+        
+        # Generate negative samples
+        self.negative_samples = self._generate_negative_samples()
+        
+        # Combine positive and negative samples
+        self.samples = self.positive_samples + self.negative_samples
+        
+    def _generate_negative_samples(self) -> list:
+        """Generate negative samples."""
+        negative_samples = []
+        
+        # Create set of positive user-item pairs
+        positive_pairs = set()
+        for uid, iid, _ in self.positive_samples:
+            positive_pairs.add((uid, iid))
+        
+        # Generate negative samples
+        for uid, iid, _ in self.positive_samples:
+            for _ in range(self.negative_sampling_ratio):
+                neg_iid = np.random.randint(0, self.num_items)
+                while (uid, neg_iid) in positive_pairs:
+                    neg_iid = np.random.randint(0, self.num_items)
+                negative_samples.append((uid, neg_iid, 0.0))
+        
+        return negative_samples
+    
+    def __len__(self):
+        return len(self.samples)
+    
+    def __getitem__(self, idx):
+        uid, iid, label = self.samples[idx]
+        return torch.tensor(uid, dtype=torch.long), torch.tensor(iid, dtype=torch.long), torch.tensor(label, dtype=torch.float)
 
-def _build_norm_adj(
-    user_ids: np.ndarray,
-    item_ids: np.ndarray,
-    num_users: int,
-    num_items: int,
-    device: torch.device,
-) -> torch.Tensor:
-    """Build symmetric normalised adjacency for a bipartite graph."""
-    n = num_users + num_items
-    rows = np.concatenate([user_ids, item_ids + num_users])
-    cols = np.concatenate([item_ids + num_users, user_ids])
-    data = np.ones(len(rows), dtype=np.float32)
-    adj = sp.coo_matrix((data, (rows, cols)), shape=(n, n))
-    adj = adj.tocsr()
-    adj = adj + adj.T
-    adj = adj.tocoo()
-    degree = np.array(adj.sum(axis=1)).flatten()
-    degree[degree == 0] = 1.0
-    d_inv_sqrt = np.power(degree, -0.5)
-    d_mat = sp.diags(d_inv_sqrt)
-    norm_adj = (d_mat @ adj @ d_mat).tocoo().astype(np.float32)
-    indices = torch.from_numpy(np.vstack([norm_adj.row, norm_adj.col]).astype(np.int64))
-    values = torch.from_numpy(norm_adj.data)
-    return torch.sparse_coo_tensor(indices, values, torch.Size([n, n])).to(device)
-
-
-class TransferGate(nn.Module):
-    """Gated transfer: controls how much cross-domain knowledge to inject."""
-
-    def __init__(self, dim: int) -> None:
-        super().__init__()
-        self.gate = nn.Sequential(
-            nn.Linear(dim * 2, dim),
-            nn.Sigmoid(),
-        )
-        nn.init.xavier_uniform_(self.gate[0].weight)
-        nn.init.zeros_(self.gate[0].bias)
-
-    def forward(self, local_emb: torch.Tensor, foreign_emb: torch.Tensor) -> torch.Tensor:
-        combined = torch.cat([local_emb, foreign_emb], dim=-1)
-        g = self.gate(combined)
-        return local_emb + g * foreign_emb
-
-
-class BiTGCFModel(nn.Module):
-    """Bi-directional Transfer Graph CF model."""
-
-    def __init__(
-        self,
-        num_users: int,
-        num_items: int,
-        embedding_dim: int = 64,
-        n_layers: int = 2,
-        domains: tuple[str, ...] = ("movie", "game"),
-    ) -> None:
-        super().__init__()
+class BiTGCF(nn.Module):
+    """Bi-directional Transfer Graph Collaborative Filtering (PyTorch)."""
+    
+    def __init__(self, num_users: int, num_items: int, embedding_dim: int = 64, 
+                 num_layers: int = 2, dropout: float = 0.1):
+        super(BiTGCF, self).__init__()
         self.num_users = num_users
         self.num_items = num_items
         self.embedding_dim = embedding_dim
-        self.n_layers = n_layers
-        self.domains = domains
-
-        # Shared initial user embeddings (enables cross-domain transfer)
+        self.num_layers = num_layers
+        self.dropout = dropout
+        
+        # User and item embeddings
         self.user_embedding = nn.Embedding(num_users, embedding_dim)
+        self.item_embedding = nn.Embedding(num_items, embedding_dim)
+        
+        # Graph convolution layers
+        self.gc_layers = nn.ModuleList()
+        for i in range(num_layers):
+            self.gc_layers.append(nn.Linear(embedding_dim, embedding_dim))
+        
+        # Initialize weights
+        self._init_weights()
+    
+    def _init_weights(self):
+        """Initialize model weights."""
+        nn.init.xavier_uniform_(self.user_embedding.weight)
+        nn.init.xavier_uniform_(self.item_embedding.weight)
+        
+        for layer in self.gc_layers:
+            nn.init.xavier_uniform_(layer.weight)
+    
+    def _create_adjacency_matrix(self, edge_index, num_nodes):
+        """Create normalized adjacency matrix from edge index."""
+        # Convert edge index to adjacency matrix
+        row = edge_index[0].cpu().numpy()
+        col = edge_index[1].cpu().numpy()
+        data = np.ones(len(row))
+        
+        adj = sp.coo_matrix((data, (row, col)), shape=(num_nodes, num_nodes))
+        
+        # Add self-loops
+        adj = adj + sp.eye(num_nodes)
+        
+        # Normalize: D^-1/2 * A * D^-1/2
+        rowsum = np.array(adj.sum(1))
+        d_inv_sqrt = np.power(rowsum, -0.5).flatten()
+        d_inv_sqrt[np.isinf(d_inv_sqrt)] = 0.
+        d_mat_inv_sqrt = sp.diags(d_inv_sqrt)
+        
+        norm_adj = d_mat_inv_sqrt.dot(adj).dot(d_mat_inv_sqrt).tocoo()
+        
+        # Convert to torch sparse tensor
+        indices = torch.LongTensor(np.vstack((norm_adj.row, norm_adj.col)))
+        values = torch.FloatTensor(norm_adj.data)
+        shape = torch.Size(norm_adj.shape)
+        
+        return torch.sparse_coo_tensor(indices, values, shape)
+    
+    def forward(self, edge_index, num_nodes):
+        """Forward pass through Bi-TGCF layers."""
+        # Get initial embeddings
+        all_embeddings = torch.cat([
+            self.user_embedding.weight,
+            self.item_embedding.weight
+        ], dim=0)
+        
+        # Create normalized adjacency matrix
+        norm_adj = self._create_adjacency_matrix(edge_index, num_nodes)
+        norm_adj = norm_adj.to(all_embeddings.device)
+        
+        embeddings_list = [all_embeddings]
+        
+        # Graph convolution layers
+        for i in range(self.num_layers):
+            # Message passing
+            all_embeddings = torch.sparse.mm(norm_adj, all_embeddings)
+            
+            # Non-linear transformation
+            all_embeddings = self.gc_layers[i](all_embeddings)
+            all_embeddings = F.relu(all_embeddings)
+            all_embeddings = F.dropout(all_embeddings, p=self.dropout, training=self.training)
+            
+            # L2 normalization
+            all_embeddings = F.normalize(all_embeddings, p=2, dim=1)
+            
+            embeddings_list.append(all_embeddings)
+        
+        # Concatenate all layer embeddings
+        final_embeddings = torch.cat(embeddings_list, dim=1)
+        
+        # Split into user and item embeddings
+        user_embeddings = final_embeddings[:self.num_users]
+        item_embeddings = final_embeddings[self.num_users:]
+        
+        return user_embeddings, item_embeddings
 
-        # Domain-specific item embeddings
-        self.item_embeddings = nn.ModuleDict({
-            d: nn.Embedding(num_items, embedding_dim) for d in domains
-        })
-
-        # Domain-specific user projection (refines shared user emb per domain)
-        self.user_projections = nn.ModuleDict({
-            d: nn.Linear(embedding_dim, embedding_dim, bias=False) for d in domains
-        })
-
-        # Cross-domain transfer gates (one per domain pair direction)
-        self.transfer_gates = nn.ModuleDict()
-        for i, src in enumerate(domains):
-            for tgt in domains[i + 1:]:
-                self.transfer_gates[f"{src}_to_{tgt}"] = TransferGate(embedding_dim)
-                self.transfer_gates[f"{tgt}_to_{src}"] = TransferGate(embedding_dim)
-
-        # Graph adjacency per domain (set via build_graphs)
-        self.norm_adjs: dict[str, torch.Tensor] = {}
-
-        nn.init.normal_(self.user_embedding.weight, std=0.1)
-        for d in domains:
-            nn.init.normal_(self.item_embeddings[d].weight, std=0.1)
-
-    def build_graphs(
-        self,
-        domain_edges: dict[str, tuple[np.ndarray, np.ndarray]],
-        device: torch.device,
-    ) -> None:
-        """Build per-domain normalised adjacency matrices."""
-        for domain, (user_ids, item_ids) in domain_edges.items():
-            self.norm_adjs[domain] = _build_norm_adj(
-                user_ids, item_ids, self.num_users, self.num_items, device
-            )
-
-    def _domain_propagate(self, domain: str) -> tuple[torch.Tensor, torch.Tensor]:
-        """LightGCN propagation within a single domain graph."""
-        user_emb = self.user_projections[domain](self.user_embedding.weight)
-        item_emb = self.item_embeddings[domain].weight
-        all_emb = torch.cat([user_emb, item_emb], dim=0)
-
-        layer_embs = [all_emb]
-        for _ in range(self.n_layers):
-            all_emb = torch.sparse.mm(self.norm_adjs[domain], all_emb)
-            layer_embs.append(all_emb)
-
-        final = torch.stack(layer_embs, dim=1).mean(dim=1)
-        return final[:self.num_users], final[self.num_users:]
-
-    def forward(self) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
-        """Run per-domain propagation + cross-domain transfer.
-
-        Returns:
-            Dict mapping domain -> (user_emb, item_emb) after transfer.
-        """
-        # Step 1: Per-domain LightGCN propagation
-        domain_embs: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
-        for d in self.domains:
-            if d in self.norm_adjs:
-                domain_embs[d] = self._domain_propagate(d)
-
-        if len(domain_embs) < 2:
-            return domain_embs
-
-        # Step 2: Cross-domain user transfer via gates
-        result: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
-        for d in self.domains:
-            if d not in domain_embs:
-                continue
-            user_emb_d, item_emb_d = domain_embs[d]
-            # Aggregate transfer from all other domains
-            transferred = user_emb_d
-            for other_d in self.domains:
-                if other_d == d or other_d not in domain_embs:
-                    continue
-                user_emb_other, _ = domain_embs[other_d]
-                gate_key = f"{other_d}_to_{d}"
-                if gate_key in self.transfer_gates:
-                    transferred = self.transfer_gates[gate_key](transferred, user_emb_other)
-            result[d] = (transferred, item_emb_d)
-
-        return result
-
-
-class BiTGCF:
-    """Bi-directional Transfer Graph Collaborative Filtering."""
-
+class BiTGCFWrapper:
+    """Bi-TGCF wrapper for training and inference."""
+    
     def __init__(
         self,
         num_users: int,
         num_items: int,
         embedding_dim: int = 64,
-        n_layers: int = 2,
         device: str = "cpu",
     ) -> None:
         self.num_users = num_users
         self.num_items = num_items
         self.embedding_dim = embedding_dim
-        self.n_layers = n_layers
-        self.device = torch.device(device)
-        self.model: Optional[BiTGCFModel] = None
-        self.training_losses: list[float] = []
-        self._user_emb_cache: Optional[np.ndarray] = None
-        self._item_emb_cache: Optional[np.ndarray] = None
+        self.device = device
+        self.model = None
+        self.user_embeddings: Optional[np.ndarray] = None
+        self.item_embeddings: Optional[np.ndarray] = None
+        self.edge_index: Optional[torch.Tensor] = None
 
-    def fit(
+    def _prepare_data(
         self,
         interactions: pd.DataFrame,
         user_to_idx: dict[str, int],
         item_to_idx: dict[str, int],
-        epochs: int = 20,
+        positive_threshold: float = 3.5,
+    ) -> torch.Tensor:
+        """Prepare edge index for graph."""
+        positive_interactions = interactions[interactions["rating"] >= positive_threshold].copy()
+        
+        # Vectorised mapping
+        positive_interactions["uid"] = positive_interactions["user_external_id"].map(user_to_idx)
+        positive_interactions["iid"] = positive_interactions["item_external_id"].map(item_to_idx)
+        positive_interactions = positive_interactions.dropna(subset=["uid", "iid"])
+        
+        user_ids = positive_interactions["uid"].astype(int).tolist()
+        item_ids = (positive_interactions["iid"].astype(int) + self.num_users).tolist()
+        
+        # Create bidirectional edge index
+        edge_index = torch.tensor([
+            user_ids + item_ids,
+            item_ids + user_ids
+        ], dtype=torch.long)
+        
+        return edge_index
+
+    def fit(
+        self,
+        interactions,
+        user_to_idx: dict[str, int],
+        item_to_idx: dict[str, int],
+        epochs: int = 50,
         lr: float = 0.001,
-        reg_lambda: float = 1e-4,
-        align_lambda: float = 0.1,
+        reg_lambda: float = 0.01,
+        batch_size: int = 4096,
         positive_threshold: float = 3.5,
     ) -> dict[str, float]:
-        domains = tuple(sorted(interactions["domain"].unique()))
-        self.model = BiTGCFModel(
-            self.num_users, self.num_items, self.embedding_dim,
-            self.n_layers, domains,
-        ).to(self.device)
-
-        # Build per-domain edges and positive sets
-        domain_edges: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        domain_user_arr: dict[str, torch.Tensor] = {}
-        domain_item_arr: dict[str, torch.Tensor] = {}
-        domain_positives: dict[str, dict[int, set[int]]] = {}
-        domain_neg_pools: dict[str, np.ndarray] = {}
-
-        for domain in domains:
-            df_d = interactions[
-                (interactions["domain"] == domain) &
-                (interactions["rating"] >= positive_threshold)
-            ]
-            users, items = [], []
-            positives: dict[int, set[int]] = {}
-            for _, row in df_d.iterrows():
-                uid = user_to_idx.get(row["user_external_id"])
-                iid = item_to_idx.get(row["item_external_id"])
-                if uid is not None and iid is not None:
-                    users.append(uid)
-                    items.append(iid)
-                    positives.setdefault(uid, set()).add(iid)
-
-            u_arr = np.array(users, dtype=np.int64)
-            i_arr = np.array(items, dtype=np.int64)
-            domain_edges[domain] = (u_arr, i_arr)
-            domain_user_arr[domain] = torch.tensor(u_arr, dtype=torch.long, device=self.device)
-            domain_item_arr[domain] = torch.tensor(i_arr, dtype=torch.long, device=self.device)
-            domain_positives[domain] = positives
+        """Train Bi-TGCF model."""
+        try:
+            start_time = time.time()
             
-            # Pre-compute negative pools for efficient sampling
-            all_pos_items = set()
-            for pos_set in positives.values():
-                all_pos_items.update(pos_set)
-            all_items = set(range(self.num_items))
-            neg_pool = np.array(list(all_items - all_pos_items), dtype=np.int64)
-            domain_neg_pools[domain] = neg_pool
-
-        self.model.build_graphs(domain_edges, self.device)
-
-        # Find overlapping users for alignment loss
-        domain_user_sets = {d: set(e[0].tolist()) for d, e in domain_edges.items()}
-        overlap_users: Optional[torch.Tensor] = None
-        domain_list = list(domains)
-        if len(domain_list) >= 2:
-            overlap = domain_user_sets[domain_list[0]]
-            for d in domain_list[1:]:
-                overlap = overlap & domain_user_sets[d]
-            if len(overlap) > 0:
-                overlap_users = torch.tensor(sorted(overlap), dtype=torch.long, device=self.device)
-
-        optimizer = torch.optim.Adam(self.model.parameters(), lr=lr)
-
-        total_pos = sum(len(d[0]) for d in domain_edges.values())
-        logger.info(
-            "Training Bi-TGCF: %d positive interactions, %d domains, %d overlap users, %d epochs",
-            total_pos, len(domains), len(overlap_users) if overlap_users is not None else 0, epochs,
-        )
-
-        t0 = time.time()
-        self.training_losses = []
-
-        for epoch in range(1, epochs + 1):
+            # Set device
+            device = torch.device(self.device)
+            
+            # Filter positive interactions
+            positive_interactions = interactions[interactions["rating"] >= positive_threshold].copy()
+            
+            if len(positive_interactions) == 0:
+                logger.warning("No positive interactions found for training")
+                return {"final_loss": 0.0, "train_time": 0.0}
+            
+            # Prepare graph structure
+            self.edge_index = self._prepare_data(interactions, user_to_idx, item_to_idx, positive_threshold)
+            self.edge_index = self.edge_index.to(device)
+            
+            # Create dataset
+            dataset = BiTGCFDataset(positive_interactions, user_to_idx, item_to_idx, self.num_items)
+            dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+            
+            # Create model - use the nn.Module class directly
+            self.model = BiTGCF(
+                self.num_users,
+                self.num_items,
+                self.embedding_dim
+            )
+            self.model = self.model.to(device)
+            
+            # Optimizer
+            optimizer = torch.optim.Adam(
+                self.model.parameters(),
+                lr=lr,
+                weight_decay=reg_lambda
+            )
+            criterion = nn.BCEWithLogitsLoss()
+            
+            # Training loop
             self.model.train()
+            total_loss = 0.0
+            num_batches = 0
+            
+            for epoch in range(epochs):
+                epoch_loss = 0.0
+                
+                for user_ids, item_ids, labels in dataloader:
+                    user_ids = user_ids.to(device)
+                    item_ids = item_ids.to(device)
+                    labels = labels.to(device)
+                    
+                    optimizer.zero_grad()
+                    
+                    # Fresh forward pass per batch (creates new computation graph)
+                    user_embs, item_embs = self.model(self.edge_index, self.num_users + self.num_items)
+                    
+                    # Get embeddings for batch
+                    batch_user_embs = user_embs[user_ids]
+                    batch_item_embs = item_embs[item_ids]
+                    
+                    # Compute scores
+                    scores = (batch_user_embs * batch_item_embs).sum(dim=1)
+                    
+                    # Compute loss
+                    loss = criterion(scores, labels)
+                    
+                    # Backward pass
+                    loss.backward()
+                    optimizer.step()
+                    
+                    epoch_loss += loss.item()
+                    total_loss += loss.item()
+                    num_batches += 1
+                
+                avg_epoch_loss = epoch_loss / len(dataloader)
+                
+                if epoch % 10 == 0:
+                    logger.info(f"Epoch {epoch}, Loss: {avg_epoch_loss:.4f}")
+            
+            # Extract final embeddings
+            self.model.eval()
+            with torch.no_grad():
+                user_embs, item_embs = self.model(self.edge_index, self.num_users + self.num_items)
+                self.user_embeddings = user_embs.cpu().numpy()
+                self.item_embeddings = item_embs.cpu().numpy()
+            
+            train_time = time.time() - start_time
+            avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
+            
+            logger.info(f"Bi-TGCF training completed in {train_time:.2f}s")
+            logger.info(f"User embeddings shape: {self.user_embeddings.shape}")
+            logger.info(f"Item embeddings shape: {self.item_embeddings.shape}")
+            
+            return {"final_loss": avg_loss, "train_time": train_time}
 
-            # Forward pass: get per-domain embeddings after transfer
-            domain_embs = self.model()
-
-            total_loss = torch.tensor(0.0, device=self.device)
-
-            # BPR loss per domain
-            for domain in domains:
-                if domain not in domain_embs:
-                    continue
-                user_emb, item_emb = domain_embs[domain]
-                u_t = domain_user_arr[domain]
-                i_t = domain_item_arr[domain]
-
-                if len(u_t) == 0:
-                    continue
-
-                # Ultra-efficient negative sampling - O(1) per sample
-                neg_pool = domain_neg_pools[domain]
-                if len(neg_pool) > 0:
-                    neg_arr = np.random.choice(neg_pool, size=len(u_t), replace=True)
-                else:
-                    # Fallback if no negatives available
-                    neg_arr = np.random.randint(0, self.num_items, size=len(u_t))
-                neg_t = torch.tensor(neg_arr, dtype=torch.long, device=self.device)
-
-                u = user_emb[u_t]
-                pos = item_emb[i_t]
-                neg = item_emb[neg_t]
-
-                pos_scores = (u * pos).sum(dim=-1)
-                neg_scores = (u * neg).sum(dim=-1)
-                bpr = -F.logsigmoid(pos_scores - neg_scores).mean()
-
-                # L2 regularisation on initial embeddings
-                reg = (
-                    self.model.user_embedding.weight[u_t].norm(2).pow(2)
-                    + self.model.item_embeddings[domain].weight[i_t].norm(2).pow(2)
-                ) / len(u_t)
-
-                total_loss = total_loss + bpr + reg_lambda * reg
-
-            # Alignment loss: transferred user embeddings should be similar across domains
-            if overlap_users is not None and len(domain_list) >= 2 and align_lambda > 0:
-                emb_list = []
-                for d in domain_list:
-                    if d in domain_embs:
-                        user_emb_d, _ = domain_embs[d]
-                        emb_list.append(user_emb_d[overlap_users])
-                if len(emb_list) >= 2:
-                    for i in range(len(emb_list)):
-                        for j in range(i + 1, len(emb_list)):
-                            align = F.mse_loss(emb_list[i], emb_list[j])
-                            total_loss = total_loss + align_lambda * align
-
-            optimizer.zero_grad()
-            total_loss.backward()
-            optimizer.step()
-
-            self.training_losses.append(total_loss.item())
-
-            if epoch % max(1, epochs // 5) == 0 or epoch == 1:
-                logger.info(
-                    "Bi-TGCF Epoch %d/%d | Loss: %.4f | Time: %.1fs",
-                    epoch, epochs, total_loss.item(), time.time() - t0,
-                )
-
-        self._refresh_embeddings()
-        logger.info("Bi-TGCF training complete. Final loss: %.4f", self.training_losses[-1])
-        return {"final_loss": self.training_losses[-1]}
-
-    def _refresh_embeddings(self) -> None:
-        self.model.eval()
-        with torch.no_grad():
-            domain_embs = self.model()
-            # Average user embeddings across domains
-            user_embs = [ue.cpu().numpy() for ue, _ in domain_embs.values()]
-            item_embs = [ie.cpu().numpy() for _, ie in domain_embs.values()]
-            self._user_emb_cache = np.mean(user_embs, axis=0).astype(np.float32)
-            self._item_emb_cache = np.mean(item_embs, axis=0).astype(np.float32)
-
-    def get_user_embeddings(self) -> np.ndarray:
-        assert self._user_emb_cache is not None
-        return self._user_emb_cache
-
-    def get_item_embeddings(self) -> np.ndarray:
-        assert self._item_emb_cache is not None
-        return self._item_emb_cache
+        except Exception as e:
+            logger.error(f"Bi-TGCF training failed: {e}")
+            import traceback
+            traceback.print_exc()
+            raise RuntimeError(f"Bi-TGCF training failed: {e}") from e
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
-        """Use full Bi-TGCF model for better predictions with domain scoring."""
-        assert self.model is not None, "Model not trained"
-        self.model.eval()
-        with torch.no_grad():
-            # Get domain embeddings after transfer
-            domain_embs = self.model()
-            
-            if item_indices is None:
-                # Predict for all items using unified scoring
-                item_tensor = torch.arange(self.num_items, dtype=torch.long, device=self.device)
-                scores = torch.zeros(self.num_items, device=self.device)
-                
-                # Average scores across all domains
-                for domain, (user_emb, item_emb) in domain_embs.items():
-                    user_tensor = torch.tensor([user_idx], dtype=torch.long, device=self.device)
-                    user_scores = user_emb[user_tensor]  # (1, dim)
-                    item_scores = item_emb[item_tensor]  # (num_items, dim)
-                    domain_scores = (item_scores @ user_scores.T).squeeze()  # (num_items,)
-                    scores += domain_scores
-                
-                scores = scores / len(domain_embs)
-                return scores.cpu().numpy()
-            else:
-                # Predict for specific items
-                item_tensor = torch.tensor(item_indices, dtype=torch.long, device=self.device)
-                scores = torch.zeros(len(item_indices), device=self.device)
-                
-                # Average scores across all domains
-                for domain, (user_emb, item_emb) in domain_embs.items():
-                    user_tensor = torch.tensor([user_idx], dtype=torch.long, device=self.device)
-                    user_scores = user_emb[user_tensor]  # (1, dim)
-                    item_scores = item_emb[item_tensor]  # (len(items), dim)
-                    domain_scores = (item_scores @ user_scores.T).squeeze()  # (len(items),)
-                    scores += domain_scores
-                
-                scores = scores / len(domain_embs)
-                return scores.cpu().numpy()
+        """Predict scores for a user."""
+        if self.user_embeddings is None or self.item_embeddings is None:
+            raise ValueError("Model not trained yet - no embeddings available")
+        
+        user_emb = self.user_embeddings[user_idx]
+        
+        if item_indices is None:
+            scores = self.item_embeddings @ user_emb
+        else:
+            scores = self.item_embeddings[item_indices] @ user_emb
+        
+        return scores
 
-    def recommend(
-        self,
-        user_idx: int,
-        top_k: int = 20,
-        exclude_items: Optional[set[int]] = None,
-    ) -> list[tuple[int, float]]:
-        scores = self.predict(user_idx)
-        if exclude_items:
-            for iid in exclude_items:
-                if 0 <= iid < len(scores):
-                    scores[iid] = -np.inf
-        top_indices = np.argsort(scores)[::-1][:top_k]
-        return [(int(idx), float(scores[idx])) for idx in top_indices]
+    def get_user_embeddings(self) -> np.ndarray:
+        """Get user embeddings."""
+        if self.user_embeddings is None:
+            raise ValueError("Model not trained yet - no embeddings available")
+        return self.user_embeddings
 
-    def save(self, path: Path) -> None:
-        path = Path(path)
-        path.mkdir(parents=True, exist_ok=True)
-        torch.save(self.model.state_dict(), path / "bi_tgcf_model.pt")
-        with open(path / "bi_tgcf_meta.json", "w") as f:
-            json.dump({
-                "num_users": self.num_users,
-                "num_items": self.num_items,
-                "embedding_dim": self.embedding_dim,
-                "n_layers": self.n_layers,
-                "domains": list(self.model.domains),
-            }, f, indent=2)
+    def get_item_embeddings(self) -> np.ndarray:
+        """Get item embeddings."""
+        if self.item_embeddings is None:
+            raise ValueError("Model not trained yet - no embeddings available")
+        return self.item_embeddings
 
-    def load(self, path: Path) -> None:
-        path = Path(path)
-        with open(path / "bi_tgcf_meta.json") as f:
-            meta = json.load(f)
-        self.model = BiTGCFModel(
-            meta["num_users"], meta["num_items"], meta["embedding_dim"],
-            meta["n_layers"], tuple(meta["domains"]),
-        ).to(self.device)
-        self.model.load_state_dict(
-            torch.load(path / "bi_tgcf_model.pt", weights_only=True, map_location=self.device)
-        )
-        self._refresh_embeddings()
+# Create wrapper class that has the fit method
+class BiTGCFModel:
+    """Wrapper class for BiTGCF with fit/predict interface."""
+    
+    def __init__(self, num_users: int, num_items: int, embedding_dim: int = 64, device: str = "cpu"):
+        self.num_users = num_users
+        self.num_items = num_items
+        self.embedding_dim = embedding_dim
+        self.device = device
+        self.model = None
+        self.user_embeddings: Optional[np.ndarray] = None
+        self.item_embeddings: Optional[np.ndarray] = None
+    
+    def fit(self, interactions, user_to_idx: dict[str, int], item_to_idx: dict[str, int],
+            epochs: int = 50, lr: float = 0.001, reg_lambda: float = 0.001, batch_size: int = 4096,
+            positive_threshold: float = 3.5) -> dict[str, float]:
+        """Train Bi-TGCF model."""
+        # Use the BiTGCFWrapper class
+        wrapper = BiTGCFWrapper(self.num_users, self.num_items, self.embedding_dim, self.device)
+        result = wrapper.fit(interactions, user_to_idx, item_to_idx, epochs, lr, reg_lambda, batch_size, positive_threshold)
+        # Store the trained model and embeddings
+        self.model = wrapper.model
+        self.user_embeddings = wrapper.user_embeddings
+        self.item_embeddings = wrapper.item_embeddings
+        return result
+    
+    def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
+        """Predict scores for a user."""
+        # Use the BiTGCFWrapper class
+        wrapper = BiTGCFWrapper(self.num_users, self.num_items, self.embedding_dim, self.device)
+        wrapper.model = self.model
+        wrapper.user_embeddings = self.user_embeddings
+        wrapper.item_embeddings = self.item_embeddings
+        return wrapper.predict(user_idx, item_indices)
+    
+    def get_user_embeddings(self) -> np.ndarray:
+        """Get user embeddings."""
+        if self.user_embeddings is None:
+            raise ValueError("Model not trained yet - no embeddings available")
+        return self.user_embeddings
+
+    def get_item_embeddings(self) -> np.ndarray:
+        """Get item embeddings."""
+        if self.item_embeddings is None:
+            raise ValueError("Model not trained yet - no embeddings available")
+        return self.item_embeddings

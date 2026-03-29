@@ -92,11 +92,9 @@ def leave_last_out_split(
     interactions: pd.DataFrame,
     user_col: str = "user_external_id",
     timestamp_col: str = "timestamp",
-    n_val: int = 1,
-    n_test: int = 1,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Leave-last-out split: for each user, hold out their last
-    n_test interactions for test and n_val for validation.
+    interaction for test and second-last for validation.
 
     This is the standard evaluation protocol for sequential recommender
     systems.
@@ -105,8 +103,6 @@ def leave_last_out_split(
         interactions: DataFrame with interaction data.
         user_col: Column name for user identifier.
         timestamp_col: Column name containing timestamps.
-        n_val: Number of last interactions per user for validation.
-        n_test: Number of last interactions per user for test.
 
     Returns:
         (train_df, val_df, test_df)
@@ -127,13 +123,13 @@ def leave_last_out_split(
 
     for _, group in df.groupby(user_col):
         n = len(group)
-        if n <= n_val + n_test:
+        if n <= 2:  # Need at least 2 interactions for val+test
             # Not enough interactions; all go to train
             train_rows.append(group)
             continue
-        train_rows.append(group.iloc[: n - n_val - n_test])
-        val_rows.append(group.iloc[n - n_val - n_test : n - n_test])
-        test_rows.append(group.iloc[n - n_test :])
+        train_rows.append(group.iloc[: n - 2])  # All except last 2
+        val_rows.append(group.iloc[n - 2 : n - 1])  # Second-to-last
+        test_rows.append(group.iloc[n - 1 :])  # Last
 
     train = pd.concat(train_rows, ignore_index=True).drop(columns=["_sort_key"])
     val = (

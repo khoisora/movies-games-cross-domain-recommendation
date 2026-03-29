@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CrossRec - Movies & Games Recommender</title>
+    
+    <!-- Bootstrap CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.2/font/bootstrap-icons.min.css">
+    <!-- DataTables CSS -->
+    <link href="https://cdn.datatables.net/2.1.0/css/dataTables.bootstrap5.min.css" rel="stylesheet">
+    <!-- Select2 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/select2-bootstrap-5-theme@1.3.0/dist/select2-bootstrap-5-theme.min.css" rel="stylesheet">
+    
+    <!-- Custom CSS -->
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <!-- Navigation -->
+    <nav class="navbar navbar-expand-lg navbar-dark bg-primary">
+        <div class="container">
+            <a class="navbar-brand" href="#">
+                <i class="bi bi-film"></i> CrossRec
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav me-auto">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="#" id="home-link">Home</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#" id="browse-link">Browse</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#" id="recommendations-link">Recommendations</a>
+                    </li>
+                </ul>
+                <div class="d-flex">
+                    <select class="form-select me-2" id="user-select" style="width: 200px;">
+                        <option value="">Select User...</option>
+                    </select>
+                    <button class="btn btn-outline-light" id="refresh-btn">
+                        <i class="bi bi-arrow-clockwise"></i> Refresh
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="container mt-4">
+        <!-- Home Page -->
+        <div id="home-page" class="page-content">
+            <div class="jumbotron bg-light p-5 rounded-3 mb-4">
+                <div class="container-fluid py-5">
+                    <h1 class="display-5 fw-bold">Cross-Domain Recommendations</h1>
+                    <p class="col-md-8 fs-4">Discover personalized movie and game recommendations powered by advanced machine learning algorithms.</p>
+                    <button class="btn btn-primary btn-lg" id="get-started-btn">Get Started</button>
+                </div>
+            </div>
+
+            <!-- User Selection Card -->
+            <div class="card mb-4">
+                <div class="card-header">
+                    <h5 class="mb-0"><i class="bi bi-person"></i> Choose a User Profile</h5>
+                </div>
+                <div class="card-body">
+                    <div class="row">
+                        <div class="col-md-6">
+                            <label for="user-select-home" class="form-label">Select User:</label>
+                            <select class="form-select" id="user-select-home">
+                                <option value="">Loading users...</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label">User Stats:</label>
+                            <div id="user-stats" class="text-muted">
+                                <small>Select a user to view their statistics</small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Algorithm Comparison -->
+            <div class="card">
+                <div class="card-header">
+                    <h5 class="mb-0"><i class="bi bi-graph-up"></i> Algorithm Performance</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="performance-chart" width="400" height="200"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Browse Page -->
+        <div id="browse-page" class="page-content d-none">
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2>Browse Items</h2>
+                <div class="d-flex gap-2">
+                    <select class="form-select" id="domain-filter" style="width: 150px;">
+                        <option value="">All Domains</option>
+                        <option value="movie">Movies</option>
+                        <option value="game">Games</option>
+                    </select>
+                    <input type="text" class="form-control" id="search-input" placeholder="Search items..." style="width: 300px;">
+                    <button class="btn btn-primary" id="search-btn">
+                        <i class="bi bi-search"></i> Search
+                    </button>
+                </div>
+            </div>
+
+            <!-- Items Grid -->
+            <div id="items-grid" class="row row-cols-1 row-cols-md-3 row-cols-lg-4 g-4">
+                <!-- Items will be loaded here -->
+            </div>
+
+            <!-- Pagination -->
+            <nav aria-label="Items pagination">
+                <ul class="pagination justify-content-center" id="items-pagination">
+                    <!-- Pagination will be loaded here -->
+                </ul>
+            </nav>
+        </div>
+
+        <!-- Recommendations Page -->
+        <div id="recommendations-page" class="page-content d-none">
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h2>Your Recommendations</h2>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-outline-primary" id="rate-items-btn">
+                        <i class="bi bi-star"></i> Rate Items
+                    </button>
+                    <button class="btn btn-primary" id="refresh-recs-btn">
+                        <i class="bi bi-arrow-clockwise"></i> Refresh
+                    </button>
+                </div>
+            </div>
+
+            <!-- Recommendation Rows -->
+            <div id="recommendation-rows">
+                <!-- Recommendation rows will be loaded here -->
+            </div>
+        </div>
+
+        <!-- Item Detail Modal -->
+        <div class="modal fade" id="itemModal" tabindex="-1">
+            <div class="modal-dialog modal-lg">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="itemModalTitle">Item Details</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body" id="itemModalBody">
+                        <!-- Item details will be loaded here -->
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        <div class="rating-group me-auto" id="item-rating">
+                            <!-- Rating stars will be loaded here -->
+                        </div>
+                        <button type="button" class="btn btn-primary" id="save-rating-btn">Save Rating</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Loading Spinner -->
+        <div id="loading-spinner" class="d-none">
+            <div class="d-flex justify-content-center">
+                <div class="spinner-border text-primary" role="status">
+                    <span class="visually-hidden">Loading...</span>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Footer -->
+    <footer class="bg-light text-center text-muted py-3 mt-5">
+        <div class="container">
+            <p>&copy; 2024 CrossRec - Cross-Domain Movies & Games Recommender</p>
+        </div>
+    </footer>
+
+    <!-- Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.datatables.net/2.1.0/js/jquery.dataTables.min.js"></script>
+    <script src="https://cdn.datatables.net/2.1.0/js/dataTables.bootstrap5.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    
+    <!-- Custom Scripts -->
+    <script src="js/api.js"></script>
+    <script src="js/components.js"></script>
+    <script src="js/main.js"></script>
+</body>
+</html>

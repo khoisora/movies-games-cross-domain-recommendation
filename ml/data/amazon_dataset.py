@@ -14,7 +14,6 @@ import gzip
 import json
 import logging
 import os
-import requests
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,41 +24,45 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-# Amazon Reviews 2023 download URLs
+# Local file paths (assuming data exists in data/amazon_2023/raw)
+# Use absolute path from script location
+SCRIPT_DIR = Path(__file__).parent
+PROJECT_ROOT = SCRIPT_DIR.parent.parent
+# Common path components
+AMAZON_DATASET_PATH = PROJECT_ROOT / "ml" / "data" / "amazon_2023"
+
+RAW_DATA_DIR = AMAZON_DATASET_PATH / "raw"
+OUTPUT_DIR = AMAZON_DATASET_PATH / "processed"
+
+AMAZON_REVIEW_FILES = {
+    "movies": RAW_DATA_DIR / "movies_reviews_2023.jsonl.gz",
+    "games": RAW_DATA_DIR / "games_reviews_2023.jsonl.gz",
+}
+
+AMAZON_META_FILES = {
+    "movies": RAW_DATA_DIR / "movies_meta_2023.jsonl.gz",
+    "games": RAW_DATA_DIR / "games_meta_2023.jsonl.gz",
+}
+
+# Download URLs for Amazon Reviews 2023 dataset (McAuley Lab)
 AMAZON_REVIEW_URLS = {
-    "movies": "https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw/review_categories/Movies_and_TV.jsonl.gz",
-    "games": "https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw/review_categories/Video_Games.jsonl.gz",
+    "movies": "http://snap.stanford.edu/data/amazon/productGraph/categoryFiles/reviews_Movies_and_TV_5.json.gz",
+    "games": "http://snap.stanford.edu/data/amazon/productGraph/categoryFiles/reviews_Video_Games_5.json.gz",
 }
 
 AMAZON_META_URLS = {
-    "movies": "https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw/meta_categories/meta_Movies_and_TV.jsonl.gz",
-    "games": "https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw/meta_categories/meta_Video_Games.jsonl.gz",
+    "movies": "http://snap.stanford.edu/data/amazon/productGraph/categoryFiles/meta_Movies_and_TV.json.gz",
+    "games": "http://snap.stanford.edu/data/amazon/productGraph/categoryFiles/meta_Video_Games.json.gz",
 }
 
 
-def download_file(url: str, output_path: Path, chunk_size: int = 8192) -> bool:
-    """Download file with progress reporting."""
-    try:
-        logger.info(f"Downloading {url} to {output_path}")
-        response = requests.get(url, stream=True, verify=False)  # Skip SSL verification
-        response.raise_for_status()
-        
-        total_size = int(response.headers.get('content-length', 0))
-        downloaded = 0
-        
-        with open(output_path, 'wb') as f:
-            for chunk in response.iter_content(chunk_size=chunk_size):
-                if chunk:
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total_size > 0:
-                        progress = (downloaded / total_size) * 100
-                        logger.info(f"Download progress: {progress:.1f}%")
-        
-        logger.info(f"Successfully downloaded {output_path}")
+def check_local_file(file_path: Path) -> bool:
+    """Check if local file exists and is accessible."""
+    if file_path.exists():
+        logger.info(f"Found local file: {file_path}")
         return True
-    except Exception as e:
-        logger.error(f"Failed to download {url}: {e}")
+    else:
+        logger.error(f"Local file not found: {file_path}")
         return False
 
 
@@ -365,35 +368,27 @@ def build_unified_dataset(
 
 
 def build_cross_domain_dataset(
-    output_dir: Path,
+    processed_dir: Path,
     min_user_interactions: int = 5,
     min_item_interactions: int = 20,
     max_reviews_per_domain: Optional[int] = None,
-    force_download: bool = False,
     force_reprocess: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame, float]:
     """Download and build cross-domain Amazon 2023 dataset with filtering.
     
     Args:
-        output_dir: Directory to save processed dataset
+        processed_dir: Directory to save processed dataset
         min_user_interactions: Minimum interactions per user (default 5)
         min_item_interactions: Minimum interactions per item (default 20)
         max_reviews_per_domain: Maximum reviews per domain to process
-        force_download: Force re-download even if files exist
         force_reprocess: Force reprocessing even if processed data exists
         
     Returns:
         (interactions_df, items_df, density) tuple
     """
-    logger.info("Building cross-domain Amazon 2023 dataset with 5-core filtering...")
-    
-    output_dir.mkdir(parents=True, exist_ok=True)
+    logger.info("Building cross-domain Amazon 2023 dataset with x-core filtering...")
     
     # Check if processed dataset already exists
-    raw_dir = output_dir / "raw"
-    processed_dir = output_dir / "processed"
-    processed_dir.mkdir(parents=True, exist_ok=True)
-    
     interactions_parquet_file = processed_dir / "interactions.parquet"
     movies_parquet_file = processed_dir / "movies.parquet"
     games_parquet_file = processed_dir / "games.parquet"
@@ -451,31 +446,29 @@ def build_cross_domain_dataset(
             else:
                 logger.info("Parameters changed, reprocessing dataset...")
     
-    # Download datasets to raw directory
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    movies_reviews_file = raw_dir / "movies_reviews_2023.jsonl.gz"
-    movies_meta_file = raw_dir / "movies_meta_2023.jsonl.gz"
-    games_reviews_file = raw_dir / "games_reviews_2023.jsonl.gz"
-    games_meta_file = raw_dir / "games_meta_2023.jsonl.gz"
+    # Check for local datasets in raw directory
     
-    # Download movies data
-    if not movies_reviews_file.exists() or force_download:
-        download_file(AMAZON_REVIEW_URLS["movies"], movies_reviews_file)
-    if not movies_meta_file.exists() or force_download:
-        download_file(AMAZON_META_URLS["movies"], movies_meta_file)
+    # Verify required files exist
+    required_files = [
+        AMAZON_REVIEW_FILES["movies"],
+        AMAZON_REVIEW_FILES["games"], 
+        AMAZON_META_FILES["movies"],
+        AMAZON_META_FILES["games"]
+    ]
     
-    # Download games data
-    if not games_reviews_file.exists() or force_download:
-        download_file(AMAZON_REVIEW_URLS["games"], games_reviews_file)
-    if not games_meta_file.exists() or force_download:
-        download_file(AMAZON_META_URLS["games"], games_meta_file)
+    missing_files = [f for f in required_files if not check_local_file(f)]
+    if missing_files:
+        logger.error("Missing required files:")
+        for f in missing_files:
+            logger.error(f"  - {f}")
+        raise FileNotFoundError("Please ensure all Amazon dataset files are in data/amazon_2023/raw/")
     
-    # Build unified dataset
+    # Build unified dataset from local files
     interactions, items = build_unified_dataset(
-        movies_reviews_file,
-        games_reviews_file,
-        movies_meta_file,
-        games_meta_file,
+        AMAZON_REVIEW_FILES["movies"],
+        AMAZON_REVIEW_FILES["games"],
+        AMAZON_META_FILES["movies"],
+        AMAZON_META_FILES["games"],
         max_reviews_per_domain
     )
     
@@ -575,10 +568,10 @@ def build_cross_domain_dataset(
             'cross_domain_users': len(overlap_users),
         },
         'source_data': {
-            'movies_reviews': str(movies_reviews_file),
-            'games_reviews': str(games_reviews_file),
-            'movies_meta': str(movies_meta_file),
-            'games_meta': str(games_meta_file)
+            'movies_reviews': str(AMAZON_REVIEW_FILES['movies']),
+            'games_reviews': str(AMAZON_REVIEW_FILES['games']),
+            'movies_meta': str(AMAZON_META_FILES['movies']),
+            'games_meta': str(AMAZON_META_FILES['games'])
         },
         'output_files': {
             'interactions_parquet': str(interactions_parquet_file),
@@ -612,16 +605,12 @@ if __name__ == "__main__":
     
     logging.basicConfig(level=logging.INFO)
     
-    # Build dataset
-    output_dir = Path("data/amazon_2023")
-    
     try:
         interactions, items, density = build_cross_domain_dataset(
-            output_dir=output_dir,
+            processed_dir=OUTPUT_DIR,
             min_user_interactions=10,
             min_item_interactions=20,
             max_reviews_per_domain=None,  # Load ALL available data (no limit)
-            force_download=False,  # Use existing if available
             force_reprocess=True,  # Force reprocessing to see deduplication
         )
         

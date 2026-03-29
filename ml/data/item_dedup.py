@@ -50,9 +50,9 @@ def normalise_title(title: str, domain: str) -> str:
     t = re.sub(r"\s*[,;]\s*", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
 
-    if title != t:
+    # if title != t:
         # log the normalization change
-        print(f"'{title}' → '{t}'")
+        # print(f"'{title}' → '{t}'")
     
     return t
 
