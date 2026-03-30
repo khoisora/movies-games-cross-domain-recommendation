@@ -23,7 +23,7 @@ class ExplanationResult:
 
     recommended_item_id: int
     recommended_item_title: str
-    explanation_type: str  # "source_interaction", "shared_genre", "cross_domain", "popularity"
+    explanation_type: str  # "source_rating", "shared_genre", "cross_domain", "popularity"
     text: str
     source_item_id: Optional[int] = None
     source_item_title: Optional[str] = None
@@ -45,7 +45,7 @@ class RecommendationExplainer:
     """Generates human-readable explanations for recommendations.
 
     Explanation strategies:
-    - Source interaction: "Recommended because you liked [item]"
+    - Source rating: "Recommended because you liked [item]"
     - Shared metadata: "Shares genres [X, Y] with items you enjoyed"
     - Cross-domain: "Because you liked these games, here are movies"
     - Embedding similarity: identifies which past items are most similar
@@ -164,7 +164,7 @@ class RecommendationExplainer:
             results.append(ExplanationResult(
                 recommended_item_id=rec_item_id,
                 recommended_item_title=rec_title,
-                explanation_type="source_interaction",
+                explanation_type="source_rating",
                 text=f"Recommended because you rated '{hist_title}' {rating:.0f}/5",
                 source_item_id=hist_id,
                 source_item_title=hist_title,

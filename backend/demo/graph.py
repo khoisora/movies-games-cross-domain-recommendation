@@ -48,7 +48,7 @@ class GraphService:
         center_ts = None
         if user_ext_id:
             for r in s.user_ratings.get(user_ext_id, []):
-                if s.item_to_idx.get(r["item_external_id"]) == item_idx:
+                if s.item_to_idx.get(r["item_id"]) == item_idx:
                     center_rating = r["rating"]
                     center_ts = r.get("timestamp")
         nodes.append(self._make_node(item_idx, "center", rating=center_rating, timestamp=center_ts))
@@ -63,7 +63,7 @@ class GraphService:
             recent = s.get_recent_liked_items(user_ext_id, n=15, threshold=3.0)
             rating_timestamps = {}
             for r in s.user_ratings.get(user_ext_id, []):
-                idx = s.item_to_idx.get(r["item_external_id"])
+                idx = s.item_to_idx.get(r["item_id"])
                 if idx is not None:
                     rating_timestamps[idx] = r.get("timestamp")
 
@@ -190,8 +190,8 @@ class GraphService:
 
         if user_ext_id:
             rated_items = s.get_user_rated_items(user_ext_id)
-            rated_ext_ids = {r["item_external_id"] for r in rated_items}
-            high_rated = {r["item_external_id"]: r["rating"] for r in rated_items if r["rating"] >= 3.5}
+            rated_ext_ids = {r["item_id"] for r in rated_items}
+            high_rated = {r["item_id"]: r["rating"] for r in rated_items if r["rating"] >= 3.5}
 
             # Check if content-similar items are in user's history
             for ni, ns in zip(sim_indices, sim_scores):

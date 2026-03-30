@@ -20,7 +20,7 @@ class RecommendationRequest(BaseModel):
 class ExplanationDetail(BaseModel):
     """A single explanation element for a recommended item."""
 
-    explanation_type: str  # "source_interaction", "shared_genre", "cross_domain"
+    explanation_type: str  # "source_rating", "shared_genre", "cross_domain"
     text: str
     source_item_id: Optional[int] = None
     source_item_title: Optional[str] = None

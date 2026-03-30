@@ -590,8 +590,8 @@ function InteractiveGraph({
         cooldownTicks={120}
         d3AlphaDecay={0.02}
         d3VelocityDecay={0.2}
-        enableZoomInteraction={true}
-        enablePanInteraction={true}
+        enableZoomrating={true}
+        enablePanrating={true}
         enableNodeDrag={true}
       />
 

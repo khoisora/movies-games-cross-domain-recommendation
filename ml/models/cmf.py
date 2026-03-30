@@ -1,109 +1,94 @@
-"""MCF (Matrix Co-Factorization) using Cornac library."""
+"""CMF (Collective Matrix Factorization) – vendored recbole-cdr cross-domain recommender.
+
+Paper: Ajit P. Singh et al. "Relational Learning via Collective Matrix Factorization",
+       SIGKDD 2008.
+
+recbole-cdr source lives at ml/models/recbole_cdr/ (tracked in git).
+"""
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-import numpy as np
-import pandas as pd
-from typing import Optional
 import logging
-import time
+from typing import Optional
+
+import numpy as np
+import torch
+
+from ml.models._cdr_base import fit_cdr
 
 logger = logging.getLogger(__name__)
 
-from cornac.models import MF as CornacMF
-from cornac.data import Dataset
 
 class CMF:
-    """CMF using Cornac library (actually MCF - Matrix Co-Factorization)."""
+    """CMF wrapper. Source domain = games, target domain = movies."""
 
-    def __init__(
-        self,
-        num_users: int,
-        num_items: int,
-        embedding_dim: int = 64,
-        device: str = "cpu",
-    ) -> None:
+    def __init__(self, num_users: int, num_items: int,
+                 embedding_dim: int = 64, device: str = "cpu") -> None:
         self.num_users = num_users
         self.num_items = num_items
         self.embedding_dim = embedding_dim
         self.device = device
-        self.model = None
-        self.user_embeddings: Optional[np.ndarray] = None
-        self.item_embeddings: Optional[np.ndarray] = None
+        self._model = None
+        self._rb_users: np.ndarray | None = None
+        self._rb_items: np.ndarray | None = None
+        self._valid_items: np.ndarray | None = None
+        self.user_embeddings: np.ndarray | None = None
+        self.item_embeddings: np.ndarray | None = None
 
-    def fit(
-        self,
-        interactions,
-        user_to_idx: dict[str, int],
-        item_to_idx: dict[str, int],
-        epochs: int = 50,
-        lr: float = 0.005,
-        reg_lambda: float = 0.01,
-        batch_size: int = 4096,
-        positive_threshold: float = 3.5,
-    ) -> dict[str, float]:
-        """Train MCF model using Cornac."""
-                
-        try:
-            # Prepare data for Cornac
-            ratings = []
-            for _, row in interactions.iterrows():
-                uid = user_to_idx.get(row["user_external_id"])
-                iid = item_to_idx.get(row["item_external_id"])
-                if uid is not None and iid is not None:
-                    ratings.append((uid, iid, row["rating"]))
+    def fit(self, ratings, user_to_idx, item_to_idx,
+            epochs: int = 50, lr: float = 0.001, reg_lambda: float = 0.0,
+            batch_size: int = 4096, positive_threshold: float = 3.5,
+            source_domain: str = "game", target_domain: str = "movie",
+            ) -> dict[str, float]:
+        import time
+        t0 = time.time()
+        self._model, self._rb_users, self._rb_items = fit_cdr(
+            "CMF",
+            {
+                "embedding_size": self.embedding_dim,
+                "alpha": 0.5, "lambda": 0.0, "gamma": 0.0,
+            },
+            ratings, user_to_idx, item_to_idx,
+            epochs, lr, reg_lambda, batch_size, positive_threshold,
+            source_domain=source_domain, target_domain=target_domain,
+        )
 
-            # Create Cornac dataset
-            dataset = Dataset.from_uir(ratings, seed=42)
+        # Extract shared embeddings
+        with torch.no_grad():
+            u = self._model.user_embedding.weight.cpu().numpy()
+            i = self._model.item_embedding.weight.cpu().numpy()
+        self.user_embeddings = u[self._rb_users]
+        self.item_embeddings = i[self._rb_items]
+        self._valid_items = self._rb_items != 0
 
-            # Train MF using Cornac
-            start_time = time.time()
-            self.model = CornacMF(
-                k=self.embedding_dim,
-                max_iter=epochs,
-                learning_rate=lr,
-                lambda_reg=reg_lambda,
-                verbose=False,
-                seed=42
-            )
-            
-            self.model.fit(dataset)
-            train_time = time.time() - start_time
-            
-            # Store embeddings
-            self.user_embeddings = self.model.u_factors
-            self.item_embeddings = self.model.i_factors
-            
-            return {"final_loss": 0.0, "train_time": train_time}
+        n_valid = self._valid_items.sum()
+        logger.info("CMF item mapping: %d/%d valid (%.1f%% unmapped)",
+                    n_valid, len(self._rb_items),
+                    100 * (1 - n_valid / len(self._rb_items)))
 
-        except Exception as e:
-            logger.warning(f"Cornac MF training failed: {e}")
-            return {"final_loss": 0.0, "train_time": 0.0}
+        train_time = time.time() - t0
+        logger.info("CMF trained in %.1fs", train_time)
+        return {"train_time": train_time}
 
-    def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
-        """Predict scores for a user."""
-        if self.model is None or self.user_embeddings is None:
-            return np.zeros(self.num_items if item_indices is None else len(item_indices))
-        
-        try:
-            user_emb = self.user_embeddings[user_idx]
-            
-            if item_indices is None:
-                scores = self.item_embeddings @ user_emb
-            else:
-                scores = self.item_embeddings[item_indices] @ user_emb
-            
-            return scores
-        except Exception as e:
-            logger.warning(f"Prediction failed for user {user_idx}: {e}")
-            return np.zeros(self.num_items if item_indices is None else len(item_indices))
+    def predict(self, user_idx: int,
+                item_indices: Optional[np.ndarray] = None) -> np.ndarray:
+        if self.user_embeddings is None:
+            raise ValueError("Model not trained yet")
+        user_emb = self.user_embeddings[user_idx]
+        items = self.item_embeddings if item_indices is None else self.item_embeddings[item_indices]
+        # Apply sigmoid like the model does during training
+        raw_scores = (items @ user_emb).astype(np.float64)
+        scores = 1.0 / (1.0 + np.exp(-raw_scores))  # sigmoid
+        valid = self._valid_items if item_indices is None else self._valid_items[item_indices]
+        scores[~valid] = 0.0  # Use 0.0 instead of -inf for sigmoid output
+        return scores
 
     def get_user_embeddings(self) -> np.ndarray:
-        """Get user embeddings."""
-        return self.user_embeddings if self.user_embeddings is not None else np.zeros((self.num_users, self.embedding_dim))
+        if self.user_embeddings is None:
+            raise ValueError("Model not trained yet")
+        return self.user_embeddings
 
     def get_item_embeddings(self) -> np.ndarray:
-        """Get item embeddings."""
-        return self.item_embeddings if self.item_embeddings is not None else np.zeros((self.num_items, self.embedding_dim))
+        if self.item_embeddings is None:
+            raise ValueError("Model not trained yet")
+        return self.item_embeddings

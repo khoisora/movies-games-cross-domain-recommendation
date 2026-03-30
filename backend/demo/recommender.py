@@ -109,7 +109,7 @@ _ALGO_ROWS = [
     {
         "key": "ncf",
         "title": "Neural Collaborative Filtering (NeuMF)",
-        "subtitle": "Deep non-linear user-item interactions via GMF + MLP fusion",
+        "subtitle": "Deep non-linear user-item ratings via GMF + MLP fusion",
         "user_attr": "ncf_user",
         "item_attr": "ncf_item",
         "has_bias": False,
@@ -119,7 +119,7 @@ _ALGO_ROWS = [
     {
         "key": "lightgcn",
         "title": "LightGCN",
-        "subtitle": "Graph convolution on the user-item interaction graph — captures long-term taste",
+        "subtitle": "Graph convolution on the user-item rating graph — captures long-term taste",
         "user_attr": "lgcn_user",
         "item_attr": "lgcn_item",
         "has_bias": False,

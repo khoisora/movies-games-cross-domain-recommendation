@@ -359,7 +359,7 @@ class CrossRecApp {
                 
                 return `
                     <div class="col">
-                        <div class="card item-card h-100" data-item-id="${item.item_external_id}">
+                        <div class="card item-card h-100" data-item-id="${item.item_id}">
                             <div class="position-relative">
                                 <img src="${item.image_url || '/placeholder.jpg'}" class="card-img-top" alt="${item.title}">
                                 <span class="badge bg-${domainColor} domain-badge">${item.domain}</span>
@@ -440,7 +440,7 @@ class CrossRecApp {
     async loadUserRating(itemId) {
         try {
             const ratings = await window.apiService.getUserRatings(this.currentUser);
-            const userRating = ratings.find(r => r.item_external_id === itemId);
+            const userRating = ratings.find(r => r.item_id === itemId);
             const rating = userRating ? userRating.rating : 0;
             
             const ratingHtml = window.componentManager.createRatingStars(rating, true, itemId);

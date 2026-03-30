@@ -114,11 +114,11 @@ class DemoStore:
             self.bi_tgcf_item = np.load(DEMO_DIR / "bi_tgcf_item.npy")
             logger.info("Loaded Bi-TGCF embeddings")
 
-        # Train interactions (for building per-user history)
-        raw_interactions: list[dict] = json.loads((DEMO_DIR / "train_interactions.json").read_text())
+        # Train ratings (for building per-user history)
+        raw_ratings: list[dict] = json.loads((DEMO_DIR / "train_ratings.json").read_text())
         self.user_ratings: dict[str, list[dict]] = {}
-        for r in raw_interactions:
-            uid = r["user_external_id"]
+        for r in raw_ratings:
+            uid = r["user_id"]
             self.user_ratings.setdefault(uid, []).append(r)
 
         self.num_users = self.mf_user.shape[0]
@@ -149,14 +149,14 @@ class DemoStore:
     # ── Convenience helpers ─────────────────────────────────────────────
 
     def get_user_rated_items(self, user_ext_id: str) -> list[dict]:
-        """Return list of {item_external_id, rating} for a user."""
+        """Return list of {item_id, rating} for a user."""
         return self.user_ratings.get(user_ext_id, [])
 
     def get_user_rated_item_indices(self, user_ext_id: str) -> set[int]:
         """Return set of item indices the user has rated."""
         indices = set()
         for r in self.user_ratings.get(user_ext_id, []):
-            idx = self.item_to_idx.get(r["item_external_id"])
+            idx = self.item_to_idx.get(r["item_id"])
             if idx is not None:
                 indices.add(idx)
         return indices
@@ -164,9 +164,9 @@ class DemoStore:
     def get_recent_liked_items(self, user_ext_id: str, n: int = 10, threshold: float = 3.5) -> list[tuple[int, float]]:
         """Return (item_idx, rating) for recently liked items."""
         ratings = self.user_ratings.get(user_ext_id, [])
-        liked = [(self.item_to_idx[r["item_external_id"]], r["rating"])
+        liked = [(self.item_to_idx[r["item_id"]], r["rating"])
                  for r in ratings
-                 if r["rating"] >= threshold and r["item_external_id"] in self.item_to_idx]
+                 if r["rating"] >= threshold and r["item_id"] in self.item_to_idx]
         # Return most recent n
         return liked[-n:]
 
@@ -175,13 +175,13 @@ class DemoStore:
         ratings = self.user_ratings.setdefault(user_ext_id, [])
         # Update existing rating if present
         for r in ratings:
-            if r["item_external_id"] == item_ext_id:
+            if r["item_id"] == item_ext_id:
                 r["rating"] = rating
                 break
         else:
             ratings.append({
-                "user_external_id": user_ext_id,
-                "item_external_id": item_ext_id,
+                "user_id": user_ext_id,
+                "item_id": item_ext_id,
                 "rating": rating,
             })
         # Online MF update (SGD step)

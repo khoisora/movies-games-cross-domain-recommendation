@@ -5,7 +5,7 @@ Games: PS3/PS4/PS5/Xbox/Switch/PC variants → single canonical item.
 
 The module normalises titles, groups duplicates, picks a canonical
 representative (most ratings + best metadata), and remaps all
-interactions to the canonical item.
+ratings to the canonical item.
 """
 
 from __future__ import annotations
@@ -130,60 +130,60 @@ def build_dedup_mapping(
     return ext_id_remap, deduped_df
 
 
-def remap_interactions(
-    interactions: pd.DataFrame,
+def remap_ratings(
+    ratings: pd.DataFrame,
     ext_id_remap: dict[str, str],
 ) -> pd.DataFrame:
-    """Remap item external IDs in interactions to canonical IDs.
+    """Remap item external IDs in ratings to canonical IDs.
 
     When a user has ratings for multiple variants of the same item,
     keep the highest rating (user's best experience with that content).
     """
-    df = interactions.copy()
+    df = ratings.copy()
     before = len(df)
 
     # Remap item IDs
-    df["item_external_id"] = df["item_external_id"].map(ext_id_remap).fillna(df["item_external_id"])
+    df["item_id"] = df["item_id"].map(ext_id_remap).fillna(df["item_id"])
 
     # Deduplicate: same user + same canonical item → keep highest rating
     df = df.sort_values("rating", ascending=False)
-    df = df.drop_duplicates(subset=["user_external_id", "item_external_id"], keep="first")
+    df = df.drop_duplicates(subset=["user_id", "item_id"], keep="first")
     df = df.reset_index(drop=True)
 
     logger.info(
-        "Interaction remap: %d → %d (removed %d duplicate user-item pairs)",
+        "Rating remap: %d → %d (removed %d duplicate user-item pairs)",
         before, len(df), before - len(df),
     )
     return df
 
 
 def deduplicate_dataset(
-    interactions: pd.DataFrame,
+    ratings: pd.DataFrame,
     items_df: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Full deduplication pipeline: normalise, group, merge, remap.
 
     Args:
-        interactions: raw interactions DataFrame.
+        ratings: raw ratings DataFrame.
         items_df: item metadata DataFrame.
 
     Returns:
-        (deduped_interactions, deduped_items_df)
+        (deduped_ratings, deduped_items_df)
     """
     ext_id_remap, deduped_items = build_dedup_mapping(items_df)
-    deduped_interactions = remap_interactions(interactions, ext_id_remap)
+    deduped_ratings = remap_ratings(ratings, ext_id_remap)
 
-    # Only keep interactions for items that survived dedup
+    # Only keep ratings for items that survived dedup
     valid_items = set(deduped_items["external_id"])
-    before = len(deduped_interactions)
-    deduped_interactions = deduped_interactions[
-        deduped_interactions["item_external_id"].isin(valid_items)
+    before = len(deduped_ratings)
+    deduped_ratings = deduped_ratings[
+        deduped_ratings["item_id"].isin(valid_items)
     ].copy()
 
-    if len(deduped_interactions) < before:
+    if len(deduped_ratings) < before:
         logger.info(
-            "Filtered %d interactions for items without metadata",
-            before - len(deduped_interactions),
+            "Filtered %d ratings for items without metadata",
+            before - len(deduped_ratings),
         )
 
-    return deduped_interactions, deduped_items
+    return deduped_ratings, deduped_items

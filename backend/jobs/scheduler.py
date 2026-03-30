@@ -98,7 +98,7 @@ async def run_retrain_job() -> None:
     runner = RetrainRunner(
         artifacts_dir=settings.artifacts_path,
         data_dir=settings.data_path,
-        min_new_interactions=settings.retrain_min_new_interactions,
+        min_new_ratings=settings.retrain_min_new_ratings,
         validation_threshold=settings.retrain_validation_threshold,
         device=settings.ml_device,
     )

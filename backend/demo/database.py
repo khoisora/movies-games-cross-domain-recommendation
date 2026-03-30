@@ -55,7 +55,7 @@ class DemoDB:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
                 item_idx INTEGER NOT NULL,
-                item_external_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
                 rating REAL NOT NULL,
                 created_at REAL DEFAULT (strftime('%s', 'now')),
                 FOREIGN KEY (user_id) REFERENCES users(id),
@@ -132,22 +132,22 @@ class DemoDB:
 
     # ── Rating operations ───────────────────────────────────────────────
 
-    def add_rating(self, user_id: int, item_idx: int, item_external_id: str, rating: float) -> None:
+    def add_rating(self, user_id: int, item_idx: int, item_id: str, rating: float) -> None:
         """Add or update a rating."""
         cur = self.conn.cursor()
         cur.execute("""
-            INSERT INTO ratings (user_id, item_idx, item_external_id, rating)
+            INSERT INTO ratings (user_id, item_idx, item_id, rating)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(user_id, item_idx) DO UPDATE SET
                 rating=excluded.rating, created_at=strftime('%s', 'now')
-        """, (user_id, item_idx, item_external_id, rating))
+        """, (user_id, item_idx, item_id, rating))
         self.conn.commit()
 
     def get_user_ratings(self, user_id: int) -> list[dict]:
         """Get all ratings for a user, ordered by most recent."""
         cur = self.conn.cursor()
         cur.execute("""
-            SELECT item_idx, item_external_id, rating, created_at
+            SELECT item_idx, item_id, rating, created_at
             FROM ratings WHERE user_id = ? ORDER BY created_at DESC
         """, (user_id,))
         return [dict(r) for r in cur.fetchall()]
@@ -169,8 +169,8 @@ class DemoDB:
         """Get all ratings not from artifact seeding (i.e. submitted at runtime)."""
         cur = self.conn.cursor()
         cur.execute("""
-            SELECT r.user_id, u.external_id as user_external_id,
-                   r.item_idx, r.item_external_id, r.rating, r.created_at
+            SELECT r.user_id, u.external_id as user_id,
+                   r.item_idx, r.item_id, r.rating, r.created_at
             FROM ratings r
             JOIN users u ON u.id = r.user_id
             ORDER BY r.created_at ASC
@@ -189,11 +189,11 @@ class DemoDB:
         count = 0
         for u in sample_users:
             for r in u.get("ratings", []):
-                ext_id = r["item_external_id"]
+                ext_id = r["item_id"]
                 idx = item_to_idx.get(ext_id)
                 if idx is not None:
                     cur.execute("""
-                        INSERT OR IGNORE INTO ratings (user_id, item_idx, item_external_id, rating)
+                        INSERT OR IGNORE INTO ratings (user_id, item_idx, item_id, rating)
                         VALUES (?, ?, ?, ?)
                     """, (u["id"], idx, ext_id, r["rating"]))
                     count += 1

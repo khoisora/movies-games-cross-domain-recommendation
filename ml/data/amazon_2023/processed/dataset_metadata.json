@@ -1,11 +1,11 @@
 {
-  "processing_date": "2026-03-29T15:48:04.443543",
-  "min_user_interactions": 10,
-  "min_item_interactions": 20,
+  "processing_date": "2026-03-30T09:02:46.483532",
+  "min_user_ratings": 10,
+  "min_item_ratings": 20,
   "max_reviews_per_domain": null,
   "total_users": 136072,
   "total_items": 32183,
-  "total_interactions": 2339449,
+  "total_ratings": 2339449,
   "density": 0.0005342177189644425,
   "cross_domain_users": 47988,
   "cross_domain_percentage": 35.26662355223705,
@@ -18,15 +18,15 @@
       "game": 5926,
       "movie": 26257
     },
-    "interactions": {
+    "ratings": {
       "game": 393967,
       "movie": 1945482
     }
   },
   "split_stats": {
-    "movie_interactions": 1945482,
-    "game_interactions": 393967,
-    "cross_domain_interactions": 907223,
+    "movie_ratings": 1945482,
+    "game_ratings": 393967,
+    "cross_domain_ratings": 907223,
     "cross_domain_users": 47988
   },
   "source_data": {
@@ -36,10 +36,10 @@
     "games_meta": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/raw/games_meta_2023.jsonl.gz"
   },
   "output_files": {
-    "interactions_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/interactions.parquet",
-    "movie_interactions_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/movie_interactions.parquet",
-    "game_interactions_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/game_interactions.parquet",
-    "cross_domain_interactions_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/cross_domain_interactions.parquet",
+    "ratings_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/ratings.parquet",
+    "movie_ratings_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/movie_ratings.parquet",
+    "game_ratings_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/game_ratings.parquet",
+    "cross_domain_ratings_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/cross_domain_ratings.parquet",
     "movies_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/movies.parquet",
     "games_parquet": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/games.parquet",
     "metadata": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/processed/dataset_metadata.json"

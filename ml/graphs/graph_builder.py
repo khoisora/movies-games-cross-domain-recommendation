@@ -4,7 +4,7 @@ Builds a graph with:
 - User nodes (learnable embeddings)
 - Item nodes (Sentence-BERT embeddings)
 - Optional genre nodes (learnable embeddings)
-- Edges: user->item interactions, item->genre memberships
+- Edges: user->item ratings, item->genre memberships
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from ml.config import MLConfig
 logger = logging.getLogger(__name__)
 
 
-def build_interaction_graph(
-    interactions: pd.DataFrame,
+def build_rating_graph(
+    ratings: pd.DataFrame,
     user_to_idx: dict[str, int],
     item_to_idx: dict[str, int],
     item_embeddings: np.ndarray,
@@ -33,10 +33,10 @@ def build_interaction_graph(
     item_domains: Optional[dict[str, str]] = None,
     item_genres: Optional[dict[str, str]] = None,
 ) -> HeteroData:
-    """Build a heterogeneous PyG graph from interaction data.
+    """Build a heterogeneous PyG graph from rating data.
 
     Args:
-        interactions: DataFrame with user_external_id, item_external_id,
+        ratings: DataFrame with user_id, item_id,
                       rating, domain columns.
         user_to_idx: Mapping from external user ID to index.
         item_to_idx: Mapping from external item ID to index.
@@ -53,8 +53,8 @@ def build_interaction_graph(
     embedding_dim = item_embeddings.shape[1]
 
     logger.info(
-        "Building heterogeneous graph: %d users, %d items, %d interactions",
-        num_users, num_items, len(interactions),
+        "Building heterogeneous graph: %d users, %d items, %d ratings",
+        num_users, num_items, len(ratings),
     )
 
     data = HeteroData()
@@ -63,7 +63,7 @@ def build_interaction_graph(
 
     # User nodes: learnable embeddings initialized from aggregated item embeddings
     user_features = _compute_initial_user_features(
-        interactions, user_to_idx, item_to_idx, item_embeddings, num_users, embedding_dim
+        ratings, user_to_idx, item_to_idx, item_embeddings, num_users, embedding_dim
     )
     data["user"].x = torch.tensor(user_features, dtype=torch.float)
     data["user"].num_nodes = num_users
@@ -72,15 +72,15 @@ def build_interaction_graph(
     data["item"].x = torch.tensor(item_embeddings, dtype=torch.float)
     data["item"].num_nodes = num_items
 
-    # ── User-Item interaction edges ──────────────────────────────────────
+    # ── User-Item rating edges ──────────────────────────────────────
 
     user_indices = []
     item_indices = []
     edge_ratings = []
 
-    for _, row in interactions.iterrows():
-        uid = user_to_idx.get(row["user_external_id"])
-        iid = item_to_idx.get(row["item_external_id"])
+    for _, row in ratings.iterrows():
+        uid = user_to_idx.get(row["user_id"])
+        iid = item_to_idx.get(row["item_id"])
         if uid is not None and iid is not None:
             user_indices.append(uid)
             item_indices.append(iid)
@@ -107,7 +107,7 @@ def build_interaction_graph(
         ).unsqueeze(-1)
 
     logger.info(
-        "Interaction edges: %d (user->item) + %d (item->user)",
+        "rating edges: %d (user->item) + %d (item->user)",
         len(user_indices), len(user_indices),
     )
 
@@ -169,7 +169,7 @@ def build_interaction_graph(
 
 
 def _compute_initial_user_features(
-    interactions: pd.DataFrame,
+    ratings: pd.DataFrame,
     user_to_idx: dict[str, int],
     item_to_idx: dict[str, int],
     item_embeddings: np.ndarray,
@@ -180,9 +180,9 @@ def _compute_initial_user_features(
     user_features = np.random.randn(num_users, embedding_dim).astype(np.float32) * 0.01
     user_weights = np.zeros(num_users, dtype=np.float32)
 
-    for _, row in interactions.iterrows():
-        uid = user_to_idx.get(row["user_external_id"])
-        iid = item_to_idx.get(row["item_external_id"])
+    for _, row in ratings.iterrows():
+        uid = user_to_idx.get(row["user_id"])
+        iid = item_to_idx.get(row["item_id"])
         if uid is None or iid is None or iid >= len(item_embeddings):
             continue
         weight = float(row["rating"]) / 5.0

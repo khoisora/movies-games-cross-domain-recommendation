@@ -66,8 +66,8 @@ class ApiService {
         return this.request(`/api/ratings`, {
             method: 'POST',
             body: JSON.stringify({
-                user_external_id: userId,
-                item_external_id: itemId,
+                user_id: userId,
+                item_id: itemId,
                 rating: rating
             })
         });

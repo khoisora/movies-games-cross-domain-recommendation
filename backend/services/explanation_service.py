@@ -86,11 +86,11 @@ class ExplanationService:
                 if shared:
                     genre_matches.append((item, shared, rating.rating))
 
-        # Source interaction explanations
+        # Source rating explanations
         top_sources = sorted(source_items, key=lambda x: x[1], reverse=True)[:top_k]
         for item, rating_val in top_sources:
             explanations.append(ExplanationDetail(
-                explanation_type="source_interaction",
+                explanation_type="source_rating",
                 text=f"Because you rated '{item.title}' {rating_val:.0f}/5",
                 source_item_id=item.id,
                 source_item_title=item.title,

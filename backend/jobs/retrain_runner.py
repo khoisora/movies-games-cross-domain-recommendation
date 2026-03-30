@@ -32,13 +32,13 @@ class RetrainRunner:
         self,
         artifacts_dir: Path,
         data_dir: Path,
-        min_new_interactions: int = 100,
+        min_new_ratings: int = 100,
         validation_threshold: float = 0.01,
         device: str = "cpu",
     ) -> None:
         self.artifacts_dir = Path(artifacts_dir)
         self.data_dir = Path(data_dir)
-        self.min_new_interactions = min_new_interactions
+        self.min_new_ratings = min_new_ratings
         self.validation_threshold = validation_threshold
         self.device = device
 
@@ -51,7 +51,7 @@ class RetrainRunner:
 
         Args:
             mode: 'full' for complete retrain, 'incremental' for delta only.
-            force: Skip minimum interaction check.
+            force: Skip minimum rating check.
 
         Returns:
             Dict with job results and metrics.
@@ -78,7 +78,7 @@ class RetrainRunner:
             processed_dir = self.data_dir / "processed"
             train_path = processed_dir / "train.parquet"
             if not train_path.exists():
-                train_path = processed_dir / "interactions.parquet"
+                train_path = processed_dir / "ratings.parquet"
             if not train_path.exists():
                 result["status"] = "skipped"
                 result["error"] = "No training data found"
@@ -89,8 +89,8 @@ class RetrainRunner:
 
             # Step 2: Build ID mappings
             logger.info("[Step 2] Building ID mappings...")
-            all_users = sorted(train_df["user_external_id"].unique())
-            all_items = sorted(train_df["item_external_id"].unique())
+            all_users = sorted(train_df["user_id"].unique())
+            all_items = sorted(train_df["item_id"].unique())
             user_to_idx = {uid: i for i, uid in enumerate(all_users)}
             item_to_idx = {iid: i for i, iid in enumerate(all_items)}
             num_users = len(user_to_idx)
@@ -178,7 +178,7 @@ class RetrainRunner:
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "num_users": num_users,
                 "num_items": num_items,
-                "num_interactions": len(train_df),
+                "num_ratings": len(train_df),
                 "algorithms": ["mf", "ncf", "lightgcn", "cmf", "emcdr", "bi_tgcf"],
             }
             with open(version_dir / "manifest.json", "w") as f:

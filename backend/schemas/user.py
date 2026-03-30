@@ -29,7 +29,7 @@ class UserRead(BaseModel):
 
 
 class UserProfile(BaseModel):
-    """Extended user profile with interaction statistics."""
+    """Extended user profile with rating statistics."""
 
     id: int
     username: str

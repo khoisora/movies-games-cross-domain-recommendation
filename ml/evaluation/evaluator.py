@@ -43,8 +43,8 @@ class Evaluator:
     ) -> None:
         """
         Args:
-            test_df: Test interactions DataFrame.
-            train_df: Training interactions DataFrame used to exclude seen items.
+            test_df: Test ratings DataFrame.
+            train_df: Training ratings DataFrame used to exclude seen items.
             user_to_idx: User ID mapping.
             item_to_idx: Item ID mapping.
             k_values: K cutoffs for evaluation metrics.
@@ -64,15 +64,15 @@ class Evaluator:
 
         if train_df is not None:
             for _, row in train_df.iterrows():
-                uid = user_to_idx.get(row["user_external_id"])
-                iid = item_to_idx.get(row["item_external_id"])
+                uid = user_to_idx.get(row["user_id"])
+                iid = item_to_idx.get(row["item_id"])
                 if uid is None or iid is None:
                     continue
                 self.user_seen.setdefault(uid, set()).add(iid)
 
         for _, row in test_df.iterrows():
-            uid = user_to_idx.get(row["user_external_id"])
-            iid = item_to_idx.get(row["item_external_id"])
+            uid = user_to_idx.get(row["user_id"])
+            iid = item_to_idx.get(row["item_id"])
             if uid is None or iid is None:
                 continue
             if float(row["rating"]) >= positive_threshold:

@@ -77,15 +77,15 @@ class RecommendationService:
             except Exception as e:
                 logger.error(f"Failed to load {model} embeddings: {e}")
     
-    def get_recommendations(self, user_external_id: str, algorithm: str = 'mf', limit: int = 20) -> List[Dict[str, Any]]:
+    def get_recommendations(self, user_id: str, algorithm: str = 'mf', limit: int = 20) -> List[Dict[str, Any]]:
         """Get recommendations for a user using specified algorithm."""
         try:
             # Check if user exists in mappings
-            if user_external_id not in self.user_to_idx:
-                logger.warning(f"User {user_external_id} not found in mappings")
+            if user_id not in self.user_to_idx:
+                logger.warning(f"User {user_id} not found in mappings")
                 return self._get_popular_recommendations(algorithm, limit)
             
-            user_idx = self.user_to_idx[user_external_id]
+            user_idx = self.user_to_idx[user_id]
             
             # Get recommendations based on algorithm
             if algorithm == 'mf' and 'mf' in self.embeddings:
@@ -117,9 +117,9 @@ class RecommendationService:
         scores = np.dot(item_emb, user_emb)
         
         # Get user's rated items to exclude them
-        user_external_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_external_id, limit=1000)
-        rated_items = {r['item_external_id'] for r in user_ratings}
+        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
+        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
+        rated_items = {r['item_id'] for r in user_ratings}
         
         # Get top recommendations
         top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
@@ -129,12 +129,12 @@ class RecommendationService:
             if len(recommendations) >= limit:
                 break
                 
-            item_external_id = self.idx_to_item.get(idx)
-            if item_external_id and item_external_id not in rated_items:
-                item = db_service.get_item(item_external_id)
+            item_id = self.idx_to_item.get(idx)
+            if item_id and item_id not in rated_items:
+                item = db_service.get_item(item_id)
                 if item:
                     recommendations.append({
-                        'item_external_id': item_external_id,
+                        'item_id': item_id,
                         'title': item['title'],
                         'description': item['description'],
                         'domain': item['domain'],
@@ -154,9 +154,9 @@ class RecommendationService:
         scores = np.dot(item_emb, user_emb)
         
         # Get user's rated items to exclude them
-        user_external_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_external_id, limit=1000)
-        rated_items = {r['item_external_id'] for r in user_ratings}
+        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
+        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
+        rated_items = {r['item_id'] for r in user_ratings}
         
         # Get top recommendations
         top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
@@ -166,12 +166,12 @@ class RecommendationService:
             if len(recommendations) >= limit:
                 break
                 
-            item_external_id = self.idx_to_item.get(idx)
-            if item_external_id and item_external_id not in rated_items:
-                item = db_service.get_item(item_external_id)
+            item_id = self.idx_to_item.get(idx)
+            if item_id and item_id not in rated_items:
+                item = db_service.get_item(item_id)
                 if item:
                     recommendations.append({
-                        'item_external_id': item_external_id,
+                        'item_id': item_id,
                         'title': item['title'],
                         'description': item['description'],
                         'domain': item['domain'],
@@ -191,9 +191,9 @@ class RecommendationService:
         scores = np.dot(item_emb, user_emb)
         
         # Get user's rated items to exclude them
-        user_external_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_external_id, limit=1000)
-        rated_items = {r['item_external_id'] for r in user_ratings}
+        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
+        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
+        rated_items = {r['item_id'] for r in user_ratings}
         
         # Get top recommendations
         top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
@@ -203,12 +203,12 @@ class RecommendationService:
             if len(recommendations) >= limit:
                 break
                 
-            item_external_id = self.idx_to_item.get(idx)
-            if item_external_id and item_external_id not in rated_items:
-                item = db_service.get_item(item_external_id)
+            item_id = self.idx_to_item.get(idx)
+            if item_id and item_id not in rated_items:
+                item = db_service.get_item(item_id)
                 if item:
                     recommendations.append({
-                        'item_external_id': item_external_id,
+                        'item_id': item_id,
                         'title': item['title'],
                         'description': item['description'],
                         'domain': item['domain'],
@@ -228,9 +228,9 @@ class RecommendationService:
         scores = np.dot(item_emb, user_emb)
         
         # Get user's rated items to exclude them
-        user_external_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_external_id, limit=1000)
-        rated_items = {r['item_external_id'] for r in user_ratings}
+        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
+        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
+        rated_items = {r['item_id'] for r in user_ratings}
         
         # Get top recommendations
         top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
@@ -240,12 +240,12 @@ class RecommendationService:
             if len(recommendations) >= limit:
                 break
                 
-            item_external_id = self.idx_to_item.get(idx)
-            if item_external_id and item_external_id not in rated_items:
-                item = db_service.get_item(item_external_id)
+            item_id = self.idx_to_item.get(idx)
+            if item_id and item_id not in rated_items:
+                item = db_service.get_item(item_id)
                 if item:
                     recommendations.append({
-                        'item_external_id': item_external_id,
+                        'item_id': item_id,
                         'title': item['title'],
                         'description': item['description'],
                         'domain': item['domain'],
@@ -265,9 +265,9 @@ class RecommendationService:
         scores = np.dot(item_emb, user_emb)
         
         # Get user's rated items to exclude them
-        user_external_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_external_id, limit=1000)
-        rated_items = {r['item_external_id'] for r in user_ratings}
+        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
+        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
+        rated_items = {r['item_id'] for r in user_ratings}
         
         # Get top recommendations
         top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
@@ -277,12 +277,12 @@ class RecommendationService:
             if len(recommendations) >= limit:
                 break
                 
-            item_external_id = self.idx_to_item.get(idx)
-            if item_external_id and item_external_id not in rated_items:
-                item = db_service.get_item(item_external_id)
+            item_id = self.idx_to_item.get(idx)
+            if item_id and item_id not in rated_items:
+                item = db_service.get_item(item_id)
                 if item:
                     recommendations.append({
-                        'item_external_id': item_external_id,
+                        'item_id': item_id,
                         'title': item['title'],
                         'description': item['description'],
                         'domain': item['domain'],
@@ -311,10 +311,10 @@ class RecommendationService:
                     )
                     
                     for rec in recs:
-                        item_id = rec['item_external_id']
+                        item_id = rec['item_id']
                         if item_id not in all_recommendations:
                             all_recommendations[item_id] = {
-                                'item_external_id': item_id,
+                                'item_id': item_id,
                                 'title': rec['title'],
                                 'description': rec['description'],
                                 'domain': rec['domain'],
@@ -356,7 +356,7 @@ class RecommendationService:
             recommendations = []
             for item in trending_items:
                 recommendations.append({
-                    'item_external_id': item['external_id'],
+                    'item_id': item['external_id'],
                     'title': item['title'],
                     'description': item['description'],
                     'domain': item['domain'],

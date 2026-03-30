@@ -32,7 +32,7 @@ class RetrainJobRead(BaseModel):
     triggered_by: str
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
-    new_interactions_count: int
+    new_ratings_count: int
     result_model_version: Optional[str] = None
     error_message: Optional[str] = None
     created_at: datetime

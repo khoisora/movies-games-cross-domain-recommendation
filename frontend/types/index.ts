@@ -20,7 +20,7 @@ export interface UserProfile extends SampleUser {
 }
 
 export interface UserRating {
-  item_external_id: string;
+  item_id: string;
   item_idx: number | null;
   title: string;
   domain: Domain;

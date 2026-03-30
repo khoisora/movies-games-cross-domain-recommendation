@@ -47,7 +47,7 @@ class UserService:
         return await self.user_repo.get_by_id(user_id)
 
     async def get_profile(self, user_id: int) -> UserProfile:
-        """Build a full user profile with interaction stats."""
+        """Build a full user profile with rating stats."""
         user = await self.user_repo.get_by_id(user_id)
         if not user:
             raise ValueError(f"User {user_id} not found")

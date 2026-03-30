@@ -30,6 +30,7 @@ transformers==4.36.2
 
 # ML - Retrieval
 faiss-cpu==1.13.2
+tensorflow-recommenders==0.7.7
 
 # ML - Baselines
 scikit-learn==1.5.2
@@ -87,9 +88,8 @@ gensim==4.4.0
 smart-open==7.5.1
 
 # DeepAPF (RecBole-CDR) - Cross-domain recommendation
-# Note: May have dependency conflicts with scipy versions
-# recbole>=1.0.0
-# recbole-cdr>=0.1.0
+# Full recbole-cdr source is vendored at vendor/recbole_cdr/ (no pip install needed).
+# Only the base recbole library is required as a pip dependency.
 
 # Additional ML dependencies
 setuptools==81.0.0

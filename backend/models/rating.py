@@ -1,4 +1,4 @@
-"""Rating / interaction ORM model."""
+"""Rating / rating ORM model."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from backend.models.base import Base, TimestampMixin
 
 
 class Rating(Base, TimestampMixin):
-    """A user-item interaction (explicit rating or implicit signal)."""
+    """A user-item rating (explicit rating or implicit signal)."""
 
     __tablename__ = "ratings"
     __table_args__ = (
@@ -28,7 +28,7 @@ class Rating(Base, TimestampMixin):
     )
     rating: Mapped[float] = mapped_column(Float, nullable=False, comment="1.0 - 5.0 scale")
     review_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    interaction_type: Mapped[str] = mapped_column(
+    rating_type: Mapped[str] = mapped_column(
         String(20), default="explicit",
         comment="'explicit' for ratings, 'implicit' for views/clicks",
     )
@@ -38,7 +38,7 @@ class Rating(Base, TimestampMixin):
     )
     timestamp: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True,
-        comment="Original interaction timestamp from dataset",
+        comment="Original rating timestamp from dataset",
     )
 
     # Relationships

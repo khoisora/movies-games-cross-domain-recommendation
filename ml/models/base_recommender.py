@@ -45,11 +45,11 @@ class BaseRecommender(abc.ABC):
         self.item_embeddings: Optional[np.ndarray] = None
 
     @abc.abstractmethod
-    def fit(self, interactions, user_to_idx, item_to_idx, **kwargs) -> dict[str, float]:
-        """Train the model on interaction data.
+    def fit(self, ratings, user_to_idx, item_to_idx, **kwargs) -> dict[str, float]:
+        """Train the model on rating data.
         
         Args:
-            interactions: DataFrame with user-item interactions
+            ratings: DataFrame with user-item ratings
             user_to_idx: Mapping from user IDs to internal indices
             item_to_idx: Mapping from item IDs to internal indices
             **kwargs: Model-specific training parameters

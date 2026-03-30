@@ -34,7 +34,7 @@ class RatingService:
             item_id=data.item_id,
             rating=data.rating,
             review_text=data.review_text,
-            interaction_type=data.interaction_type,
+            rating_type=data.rating_type,
             domain=item.domain,
         )
         rating = await self.rating_repo.upsert(rating)

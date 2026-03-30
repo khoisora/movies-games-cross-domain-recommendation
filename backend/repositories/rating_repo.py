@@ -41,7 +41,7 @@ class RatingRepository:
         if existing:
             existing.rating = rating.rating
             existing.review_text = rating.review_text
-            existing.interaction_type = rating.interaction_type
+            existing.rating_type = rating.rating_type
             await self.db.flush()
             await self.db.refresh(existing)
             return existing
@@ -98,13 +98,13 @@ class RatingRepository:
         count = int(row[1])
         return avg, count
 
-    async def get_all_interactions(
+    async def get_all_ratings(
         self,
         domain: Optional[str] = None,
         since: Optional[datetime] = None,
         limit: Optional[int] = None,
     ) -> list[Rating]:
-        """Bulk fetch interactions for training data export."""
+        """Bulk fetch ratings for training data export."""
         stmt = select(Rating)
         if domain:
             stmt = stmt.where(Rating.domain == domain)

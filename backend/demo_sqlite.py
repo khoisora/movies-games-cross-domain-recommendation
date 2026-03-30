@@ -42,12 +42,12 @@ class Item(BaseModel):
     main_category: Optional[str] = ""
 
 class Rating(BaseModel):
-    user_external_id: str
-    item_external_id: str
+    user_id: str
+    item_id: str
     rating: float
 
 class RecommendationItem(BaseModel):
-    item_external_id: str
+    item_id: str
     title: str
     description: Optional[str] = ""
     domain: str
@@ -174,8 +174,8 @@ async def create_rating(rating: Rating):
     """Create or update a rating."""
     try:
         success = db_service.add_rating(
-            rating.user_external_id,
-            rating.item_external_id,
+            rating.user_id,
+            rating.item_id,
             rating.rating
         )
         if not success:

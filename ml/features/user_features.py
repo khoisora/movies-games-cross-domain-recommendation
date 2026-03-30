@@ -1,6 +1,6 @@
 """User feature engineering utilities.
 
-Computes aggregated user feature vectors from interaction history,
+Computes aggregated user feature vectors from rating history,
 including domain preference statistics and recency weighting.
 """
 
@@ -15,8 +15,8 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 
-def compute_user_interaction_features(
-    interactions: pd.DataFrame,
+def compute_user_rating_features(
+    ratings: pd.DataFrame,
     user_to_idx: dict[str, int],
     item_to_idx: dict[str, int],
     item_embeddings: np.ndarray,
@@ -28,7 +28,7 @@ def compute_user_interaction_features(
     items they've interacted with, weighted by normalized rating.
 
     Args:
-        interactions: DataFrame with user_external_id, item_external_id,
+        ratings: DataFrame with user_id, item_id,
                       rating, domain columns.
         user_to_idx: Mapping from external user ID to index.
         item_to_idx: Mapping from external item ID to index.
@@ -45,9 +45,9 @@ def compute_user_interaction_features(
     user_features = np.zeros((num_users, embedding_dim), dtype=np.float32)
     user_weights = np.zeros(num_users, dtype=np.float32)
 
-    for _, row in interactions.iterrows():
-        uid_str = row["user_external_id"]
-        iid_str = row["item_external_id"]
+    for _, row in ratings.iterrows():
+        uid_str = row["user_id"]
+        iid_str = row["item_id"]
         rating = float(row["rating"])
 
         uid = user_to_idx.get(uid_str)
@@ -66,14 +66,14 @@ def compute_user_interaction_features(
 
     n_active = np.sum(nonzero)
     logger.info(
-        "Computed user features: %d/%d users have interactions",
+        "Computed user features: %d/%d users have ratings",
         n_active, num_users,
     )
     return user_features
 
 
 def compute_user_domain_stats(
-    interactions: pd.DataFrame,
+    ratings: pd.DataFrame,
     user_to_idx: dict[str, int],
 ) -> np.ndarray:
     """Compute per-user domain preference statistics.
@@ -85,7 +85,7 @@ def compute_user_domain_stats(
     num_users = len(user_to_idx)
     stats = np.zeros((num_users, 6), dtype=np.float32)
 
-    grouped = interactions.groupby("user_external_id")
+    grouped = ratings.groupby("user_id")
     for uid_str, group in grouped:
         uid = user_to_idx.get(uid_str)
         if uid is None:

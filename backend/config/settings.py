@@ -47,7 +47,7 @@ class Settings(BaseSettings):
 
     # ── Retraining ───────────────────────────────────────────────────────
     retrain_cron: str = "0 2 * * *"
-    retrain_min_new_interactions: int = 100
+    retrain_min_new_ratings: int = 100
     retrain_validation_threshold: float = 0.01
 
     # ── Derived paths ────────────────────────────────────────────────────

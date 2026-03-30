@@ -12,8 +12,8 @@ from torch.utils.data import Dataset
 logger = logging.getLogger(__name__)
 
 
-class InteractionDataset(Dataset):
-    """PyTorch Dataset for user-item interactions.
+class ratingDataset(Dataset):
+    """PyTorch Dataset for user-item ratings.
 
     Used by the two-tower model and matrix factorization training loops.
     Supports negative sampling.

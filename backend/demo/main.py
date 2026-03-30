@@ -148,11 +148,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     runtime_ratings = db.get_all_runtime_ratings()
     restored = 0
     for r in runtime_ratings:
-        ext_id = r["user_external_id"]
-        item_ext = r["item_external_id"]
+        ext_id = r["user_id"]
+        item_ext = r["item_id"]
         # Check if this rating already exists in store (from artifacts)
         existing = store.user_ratings.get(ext_id, [])
-        already = any(x["item_external_id"] == item_ext for x in existing)
+        already = any(x["item_id"] == item_ext for x in existing)
         if not already:
             store.add_rating(ext_id, item_ext, r["rating"])
             restored += 1
@@ -289,10 +289,10 @@ async def get_user(user_id: int):
     # Enrich ratings with item metadata
     ratings = []
     for r in user.get("ratings", [])[:50]:
-        item_meta = s.items_by_ext.get(r["item_external_id"], {})
+        item_meta = s.items_by_ext.get(r["item_id"], {})
         ratings.append({
-            "item_external_id": r["item_external_id"],
-            "item_idx": s.item_to_idx.get(r["item_external_id"]),
+            "item_id": r["item_id"],
+            "item_idx": s.item_to_idx.get(r["item_id"]),
             "title": item_meta.get("title", r.get("title", "")),
             "domain": item_meta.get("domain", r.get("domain", "movie")),
             "rating": r["rating"],
@@ -335,7 +335,7 @@ async def search_items(
             user = _resolve_user(user_id)
             ext_id = user["external_id"]
             for r in s.user_ratings.get(ext_id, []):
-                idx = s.item_to_idx.get(r["item_external_id"])
+                idx = s.item_to_idx.get(r["item_id"])
                 if idx is not None:
                     user_ratings_map[idx] = r["rating"]
         except Exception:

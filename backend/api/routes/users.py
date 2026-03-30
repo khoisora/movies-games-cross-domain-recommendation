@@ -52,7 +52,7 @@ async def get_user_profile(
     user_id: int,
     db: AsyncSession = Depends(get_db),
 ) -> UserProfile:
-    """Get detailed user profile with interaction statistics."""
+    """Get detailed user profile with rating statistics."""
     svc = UserService(db)
     try:
         return await svc.get_profile(user_id)

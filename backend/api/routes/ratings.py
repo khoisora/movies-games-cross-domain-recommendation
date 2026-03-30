@@ -1,4 +1,4 @@
-"""Rating / interaction API routes."""
+"""Rating / rating API routes."""
 
 from typing import Optional
 

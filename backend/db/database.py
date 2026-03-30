@@ -56,25 +56,25 @@ class DatabaseService:
         """Get users with pagination."""
         query = """
             SELECT external_id, created_at,
-                   (SELECT COUNT(*) FROM interactions WHERE user_external_id = users.external_id) as total_ratings
+                   (SELECT COUNT(*) FROM ratings WHERE user_id = users.external_id) as total_ratings
             FROM users
             ORDER BY total_ratings DESC
             LIMIT ? OFFSET ?
         """
         return self.execute_query(query, (limit, offset))
     
-    def get_user(self, user_external_id: str) -> Optional[Dict[str, Any]]:
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
         """Get user by external ID."""
         query = """
             SELECT external_id, created_at,
-                   (SELECT COUNT(*) FROM interactions WHERE user_external_id = users.external_id) as total_ratings
+                   (SELECT COUNT(*) FROM ratings WHERE user_id = users.external_id) as total_ratings
             FROM users
             WHERE external_id = ?
         """
-        results = self.execute_query(query, (user_external_id,))
+        results = self.execute_query(query, (user_id,))
         return results[0] if results else None
     
-    def get_user_stats(self, user_external_id: str) -> Optional[Dict[str, Any]]:
+    def get_user_stats(self, user_id: str) -> Optional[Dict[str, Any]]:
         """Get detailed user statistics."""
         query = """
             SELECT 
@@ -84,10 +84,10 @@ class DatabaseService:
                 AVG(rating) as avg_rating,
                 MIN(rating) as min_rating,
                 MAX(rating) as max_rating
-            FROM interactions
-            WHERE user_external_id = ?
+            FROM ratings
+            WHERE user_id = ?
         """
-        results = self.execute_query(query, (user_external_id,))
+        results = self.execute_query(query, (user_id,))
         return results[0] if results else None
     
     # Item operations
@@ -113,14 +113,14 @@ class DatabaseService:
         
         return self.execute_query(query, tuple(params))
     
-    def get_item(self, item_external_id: str) -> Optional[Dict[str, Any]]:
+    def get_item(self, item_id: str) -> Optional[Dict[str, Any]]:
         """Get item by external ID."""
         query = """
             SELECT external_id, title, description, domain, categories, image_url, price, main_category
             FROM items
             WHERE external_id = ?
         """
-        results = self.execute_query(query, (item_external_id,))
+        results = self.execute_query(query, (item_id,))
         return results[0] if results else None
     
     def get_items_count(self, domain: str = "", search: str = "") -> int:
@@ -139,32 +139,32 @@ class DatabaseService:
         result = self.execute_query(query, tuple(params))
         return result[0]['count'] if result else 0
     
-    # Interaction operations
-    def get_user_ratings(self, user_external_id: str, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+    # rating operations
+    def get_user_ratings(self, user_id: str, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
         """Get user's ratings with item details."""
         query = """
-            SELECT i.user_external_id, i.item_external_id, i.rating, i.timestamp, i.domain,
+            SELECT i.user_id, i.item_id, i.rating, i.timestamp, i.domain,
                    it.title, it.description, it.image_url, it.price
-            FROM interactions i
-            JOIN items it ON i.item_external_id = it.external_id
-            WHERE i.user_external_id = ?
+            FROM ratings i
+            JOIN items it ON i.item_id = it.external_id
+            WHERE i.user_id = ?
             ORDER BY i.timestamp DESC
             LIMIT ? OFFSET ?
         """
-        return self.execute_query(query, (user_external_id, limit, offset))
+        return self.execute_query(query, (user_id, limit, offset))
     
-    def get_item_ratings(self, item_external_id: str, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+    def get_item_ratings(self, item_id: str, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
         """Get item's ratings."""
         query = """
-            SELECT user_external_id, rating, timestamp
-            FROM interactions
-            WHERE item_external_id = ?
+            SELECT user_id, rating, timestamp
+            FROM ratings
+            WHERE item_id = ?
             ORDER BY timestamp DESC
             LIMIT ? OFFSET ?
         """
-        return self.execute_query(query, (item_external_id, limit, offset))
+        return self.execute_query(query, (item_id, limit, offset))
     
-    def get_item_stats(self, item_external_id: str) -> Optional[Dict[str, Any]]:
+    def get_item_stats(self, item_id: str) -> Optional[Dict[str, Any]]:
         """Get item statistics."""
         query = """
             SELECT 
@@ -172,35 +172,35 @@ class DatabaseService:
                 AVG(rating) as average_rating,
                 MIN(rating) as min_rating,
                 MAX(rating) as max_rating
-            FROM interactions
-            WHERE item_external_id = ?
+            FROM ratings
+            WHERE item_id = ?
         """
-        results = self.execute_query(query, (item_external_id,))
+        results = self.execute_query(query, (item_id,))
         return results[0] if results else None
     
-    def add_rating(self, user_external_id: str, item_external_id: str, rating: float) -> bool:
+    def add_rating(self, user_id: str, item_id: str, rating: float) -> bool:
         """Add or update a user rating."""
         # Check if rating already exists
         existing = self.execute_query(
-            "SELECT 1 FROM interactions WHERE user_external_id = ? AND item_external_id = ?",
-            (user_external_id, item_external_id)
+            "SELECT 1 FROM ratings WHERE user_id = ? AND item_id = ?",
+            (user_id, item_id)
         )
         
         if existing:
             # Update existing rating
             query = """
-                UPDATE interactions 
+                UPDATE ratings 
                 SET rating = ?, timestamp = strftime('%s', 'now')
-                WHERE user_external_id = ? AND item_external_id = ?
+                WHERE user_id = ? AND item_id = ?
             """
-            params = (rating, user_external_id, item_external_id)
+            params = (rating, user_id, item_id)
         else:
             # Insert new rating
             query = """
-                INSERT INTO interactions (user_external_id, item_external_id, rating, timestamp, domain)
+                INSERT INTO ratings (user_id, item_id, rating, timestamp, domain)
                 VALUES (?, ?, ?, strftime('%s', 'now'), (SELECT domain FROM items WHERE external_id = ?))
             """
-            params = (user_external_id, item_external_id, rating, item_external_id)
+            params = (user_id, item_id, rating, item_id)
         
         try:
             self.execute_update(query, params)
@@ -235,7 +235,7 @@ class DatabaseService:
             SELECT i.external_id, i.title, i.description, i.domain, i.image_url, i.price,
                    COUNT(*) as rating_count, AVG(ir.rating) as avg_rating
             FROM items i
-            JOIN interactions ir ON i.external_id = ir.item_external_id
+            JOIN ratings ir ON i.external_id = ir.item_id
             WHERE 1=1
         """
         params = []
@@ -254,7 +254,7 @@ class DatabaseService:
         return self.execute_query(query, tuple(params))
     
     # Similar items (basic implementation)
-    def get_similar_items(self, item_external_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+    def get_similar_items(self, item_id: str, limit: int = 10) -> List[Dict[str, Any]]:
         """Get similar items (same domain, similar category)."""
         query = """
             SELECT i.external_id, i.title, i.description, i.domain, i.image_url, i.price
@@ -264,7 +264,7 @@ class DatabaseService:
             ORDER BY RANDOM()
             LIMIT ?
         """
-        return self.execute_query(query, (item_external_id, item_external_id, limit))
+        return self.execute_query(query, (item_id, item_id, limit))
     
     # Health check
     def health_check(self) -> Dict[str, Any]:
@@ -278,15 +278,15 @@ class DatabaseService:
                 cursor.execute("SELECT COUNT(*) as items FROM items")
                 item_count = cursor.fetchone()['items']
                 
-                cursor.execute("SELECT COUNT(*) as interactions FROM interactions")
-                interaction_count = cursor.fetchone()['interactions']
+                cursor.execute("SELECT COUNT(*) as ratings FROM ratings")
+                rating_count = cursor.fetchone()['ratings']
                 
                 return {
                     "status": "healthy",
                     "database": str(self.db_path),
                     "users": user_count,
                     "items": item_count,
-                    "interactions": interaction_count
+                    "ratings": rating_count
                 }
         except Exception as e:
             logger.error(f"Database health check failed: {e}")

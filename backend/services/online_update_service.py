@@ -8,7 +8,7 @@ Update strategies:
 A. Weighted running average: blend current user embedding with the
    newly rated item's embedding, weighted by rating strength.
 B. Recent-history encoder: recompute user embedding from recent
-   N interactions.
+   N ratings.
 """
 
 from __future__ import annotations
@@ -133,7 +133,7 @@ class OnlineUserUpdateService:
         max_history: int = 50,
         max_rating: float = 5.0,
     ) -> np.ndarray:
-        """Recompute user embedding from recent interaction history.
+        """Recompute user embedding from recent rating history.
 
         Strategy B: instead of incremental update, recompute from scratch
         using a recency-weighted average of rated item embeddings.

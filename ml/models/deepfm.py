@@ -80,7 +80,7 @@ class DeepFMNet(nn.Module):
 
 # ── Dataset ──────────────────────────────────────────────────────────────────
 
-class _InteractionDataset(Dataset):
+class _ratingDataset(Dataset):
     def __init__(self, uids, iids, labels):
         self.uids = torch.LongTensor(uids)
         self.iids = torch.LongTensor(iids)
@@ -105,7 +105,7 @@ class DeepFM(BasePyTorchRecommender):
 
     # ── training ─────────────────────────────────────────────────────────
 
-    def fit(self, interactions: pd.DataFrame,
+    def fit(self, ratings: pd.DataFrame,
             user_to_idx: dict[str, int], item_to_idx: dict[str, int],
             epochs: int = 50, lr: float = 0.001, reg_lambda: float = 1e-4,
             batch_size: int = 4096, positive_threshold: float = 3.5,
@@ -114,30 +114,33 @@ class DeepFM(BasePyTorchRecommender):
         device = torch.device(self.device)
 
         # Build positive + negative samples (vectorised)
-        pos = interactions[interactions["rating"] >= positive_threshold].copy()
-        pos["uid"] = pos["user_external_id"].map(user_to_idx)
-        pos["iid"] = pos["item_external_id"].map(item_to_idx)
+        pos = ratings[ratings["rating"] >= positive_threshold].copy()
+        pos["uid"] = pos["user_id"].map(user_to_idx)
+        pos["iid"] = pos["item_id"].map(item_to_idx)
         pos = pos.dropna(subset=["uid", "iid"])
         pos["uid"] = pos["uid"].astype(int)
         pos["iid"] = pos["iid"].astype(int)
 
         if len(pos) == 0:
-            raise ValueError("No valid positive interactions for DeepFM training")
+            raise ValueError("No valid positive ratings for DeepFM training")
 
         uids = pos["uid"].tolist()
         iids = pos["iid"].tolist()
         labels = [1.0] * len(uids)
         pos_set = set(zip(uids, iids))
 
-        # Negative sampling (1:1)
-        neg_iids = np.random.randint(0, self.num_items, size=len(pos_set))
-        for idx, (uid, _) in enumerate(pos_set):
-            neg = int(neg_iids[idx])
-            while (uid, neg) in pos_set:
-                neg = np.random.randint(0, self.num_items)
-            uids.append(uid); iids.append(neg); labels.append(0.0)
+        # Negative sampling (1:1 with ALL positive samples for balanced training)
+        num_pos = len(uids)
+        neg_uids = uids.copy()  # Same users
+        neg_iids = np.random.randint(0, self.num_items, size=num_pos).tolist()
+        for idx in range(num_pos):
+            while (neg_uids[idx], neg_iids[idx]) in pos_set:
+                neg_iids[idx] = np.random.randint(0, self.num_items)
+        uids.extend(neg_uids)
+        iids.extend(neg_iids)
+        labels.extend([0.0] * num_pos)
 
-        ds = _InteractionDataset(uids, iids, labels)
+        ds = _ratingDataset(uids, iids, labels)
         dl = DataLoader(ds, batch_size=batch_size, shuffle=True)
 
         self.model = DeepFMNet(self.num_users, self.num_items,
@@ -170,6 +173,28 @@ class DeepFM(BasePyTorchRecommender):
                      f"item_emb={self.item_embeddings.shape}")
         return {"final_loss": final_loss, "train_time": train_time}
 
+    def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
+        """Predict scores using full trained DeepFM model."""
+        if self.model is None:
+            raise ValueError("Model not trained yet")
+        
+        device = torch.device(self.device)
+        self.model.eval()
+        
+        # Determine items to predict
+        if item_indices is None:
+            item_indices = np.arange(self.num_items)
+        
+        # Create user-item pairs
+        n_items = len(item_indices)
+        user_ids = torch.full((n_items,), user_idx, dtype=torch.long, device=device)
+        item_ids = torch.from_numpy(item_indices).long().to(device)
+        
+        # Predict using full model (FM + Deep)
+        with torch.no_grad():
+            scores = self.model(user_ids, item_ids).cpu().numpy()
+        
+        return scores
     
 
 DeepFMModel = DeepFM

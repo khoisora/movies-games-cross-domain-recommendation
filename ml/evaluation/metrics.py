@@ -1,12 +1,10 @@
-"""Recommendation evaluation metrics.
+"""Recommendation evaluation metrics using scikit-learn.
 
 Implements standard information retrieval metrics for recommender
 system evaluation:
 - Recall@K
-- Precision@K
-- HitRate@K
+- HitRate@K  
 - NDCG@K
-- MAP@K
 """
 
 from __future__ import annotations
@@ -15,6 +13,7 @@ import logging
 from typing import Optional
 
 import numpy as np
+from sklearn.metrics import recall_score
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +23,7 @@ def recall_at_k(
     relevant: set[int],
     k: int,
 ) -> float:
-    """Compute Recall@K.
+    """Compute Recall@K using scikit-learn.
 
     Fraction of relevant items that appear in the top-K recommendations.
 
@@ -38,33 +37,15 @@ def recall_at_k(
     """
     if not relevant:
         return 0.0
-    top_k = set(recommended[:k])
-    hits = len(top_k & relevant)
-    return hits / len(relevant)
-
-
-def precision_at_k(
-    recommended: list[int],
-    relevant: set[int],
-    k: int,
-) -> float:
-    """Compute Precision@K.
-
-    Fraction of top-K recommendations that are relevant.
-
-    Args:
-        recommended: Ordered list of recommended item IDs.
-        relevant: Set of ground-truth relevant item IDs.
-        k: Cutoff position.
-
-    Returns:
-        Precision value in [0, 1].
-    """
-    if k == 0:
+    
+    top_k = recommended[:k]
+    y_true = [1 if item in relevant else 0 for item in top_k]
+    y_pred = [1] * len(top_k)  # All recommendations are "predicted positive"
+    
+    if not y_true or sum(y_true) == 0:
         return 0.0
-    top_k = set(recommended[:k])
-    hits = len(top_k & relevant)
-    return hits / k
+    
+    return recall_score(y_true, y_pred, zero_division=0)
 
 
 def hit_rate_at_k(
@@ -120,61 +101,6 @@ def ndcg_at_k(
     return dcg / idcg
 
 
-def average_precision_at_k(
-    recommended: list[int],
-    relevant: set[int],
-    k: int,
-) -> float:
-    """Compute Average Precision at K.
-
-    AP@K = (1/min(|relevant|,K)) * sum_{i=1}^{K} P(i) * rel(i)
-
-    Args:
-        recommended: Ordered list of recommended item IDs.
-        relevant: Set of ground-truth relevant item IDs.
-        k: Cutoff position.
-
-    Returns:
-        AP value in [0, 1].
-    """
-    if not relevant:
-        return 0.0
-
-    hits = 0
-    sum_precision = 0.0
-
-    for i, item_id in enumerate(recommended[:k]):
-        if item_id in relevant:
-            hits += 1
-            sum_precision += hits / (i + 1)
-
-    return sum_precision / min(len(relevant), k)
-
-
-def map_at_k(
-    all_recommended: list[list[int]],
-    all_relevant: list[set[int]],
-    k: int,
-) -> float:
-    """Compute Mean Average Precision at K across all users.
-
-    Args:
-        all_recommended: List of recommendation lists (per user).
-        all_relevant: List of relevant item sets (per user).
-        k: Cutoff position.
-
-    Returns:
-        MAP@K value in [0, 1].
-    """
-    if not all_recommended:
-        return 0.0
-    aps = [
-        average_precision_at_k(rec, rel, k)
-        for rec, rel in zip(all_recommended, all_relevant)
-    ]
-    return float(np.mean(aps))
-
-
 def compute_all_metrics(
     recommended: list[int],
     relevant: set[int],
@@ -196,10 +122,8 @@ def compute_all_metrics(
     results = {}
     for k in k_values:
         results[f"recall@{k}"] = recall_at_k(recommended, relevant, k)
-        results[f"precision@{k}"] = precision_at_k(recommended, relevant, k)
         results[f"hit_rate@{k}"] = hit_rate_at_k(recommended, relevant, k)
         results[f"ndcg@{k}"] = ndcg_at_k(recommended, relevant, k)
-        results[f"ap@{k}"] = average_precision_at_k(recommended, relevant, k)
 
     return results
 

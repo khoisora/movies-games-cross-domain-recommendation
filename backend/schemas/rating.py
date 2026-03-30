@@ -1,4 +1,4 @@
-"""Rating / interaction Pydantic schemas."""
+"""Rating / rating Pydantic schemas."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ class RatingCreate(BaseModel):
     item_id: int
     rating: float = Field(..., ge=1.0, le=5.0)
     review_text: Optional[str] = None
-    interaction_type: Literal["explicit", "implicit"] = "explicit"
+    rating_type: Literal["explicit", "implicit"] = "explicit"
 
 
 class RatingRead(BaseModel):
@@ -26,7 +26,7 @@ class RatingRead(BaseModel):
     item_id: int
     rating: float
     review_text: Optional[str] = None
-    interaction_type: str
+    rating_type: str
     domain: str
     timestamp: Optional[datetime] = None
     created_at: datetime
