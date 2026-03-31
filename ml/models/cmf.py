@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class CMF:
-    """CMF wrapper. Source domain = games, target domain = movies."""
+    """CMF wrapper. Source = movies, target = games (benchmark evaluates on games)."""
 
     def __init__(self, num_users: int, num_items: int,
                  embedding_dim: int = 64, device: str = "cpu") -> None:
@@ -32,13 +32,14 @@ class CMF:
         self._rb_users: np.ndarray | None = None
         self._rb_items: np.ndarray | None = None
         self._valid_items: np.ndarray | None = None
+        self._valid_users: np.ndarray | None = None
         self.user_embeddings: np.ndarray | None = None
         self.item_embeddings: np.ndarray | None = None
 
     def fit(self, ratings, user_to_idx, item_to_idx,
             epochs: int = 50, lr: float = 0.001, reg_lambda: float = 0.0,
             batch_size: int = 4096, positive_threshold: float = 3.5,
-            source_domain: str = "game", target_domain: str = "movie",
+            source_domain: str = "movie", target_domain: str = "game",
             ) -> dict[str, float]:
         import time
         t0 = time.time()
@@ -46,7 +47,7 @@ class CMF:
             "CMF",
             {
                 "embedding_size": self.embedding_dim,
-                "alpha": 0.5, "lambda": 0.0, "gamma": 0.0,
+                "alpha": 0.7, "lambda": 0.01, "gamma": 0.01,
             },
             ratings, user_to_idx, item_to_idx,
             epochs, lr, reg_lambda, batch_size, positive_threshold,
@@ -60,6 +61,7 @@ class CMF:
         self.user_embeddings = u[self._rb_users]
         self.item_embeddings = i[self._rb_items]
         self._valid_items = self._rb_items != 0
+        self._valid_users = self._rb_users != 0
 
         n_valid = self._valid_items.sum()
         logger.info("CMF item mapping: %d/%d valid (%.1f%% unmapped)",
@@ -74,13 +76,16 @@ class CMF:
                 item_indices: Optional[np.ndarray] = None) -> np.ndarray:
         if self.user_embeddings is None:
             raise ValueError("Model not trained yet")
+        if self._valid_users is not None and not self._valid_users[user_idx]:
+            n = self.num_items if item_indices is None else len(item_indices)
+            return np.full(n, -np.inf, dtype=np.float64)
         user_emb = self.user_embeddings[user_idx]
         items = self.item_embeddings if item_indices is None else self.item_embeddings[item_indices]
         # Apply sigmoid like the model does during training
         raw_scores = (items @ user_emb).astype(np.float64)
         scores = 1.0 / (1.0 + np.exp(-raw_scores))  # sigmoid
         valid = self._valid_items if item_indices is None else self._valid_items[item_indices]
-        scores[~valid] = 0.0  # Use 0.0 instead of -inf for sigmoid output
+        scores[~valid] = -np.inf
         return scores
 
     def get_user_embeddings(self) -> np.ndarray:

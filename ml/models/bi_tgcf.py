@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class BiTGCFWrapper:
-    """BiTGCF wrapper. Source domain = games, target domain = movies."""
+    """BiTGCF wrapper. Source = movies, target = games (benchmark evaluates on games)."""
 
     def __init__(self, num_users: int, num_items: int,
                  embedding_dim: int = 64, device: str = "cpu") -> None:
@@ -32,12 +32,14 @@ class BiTGCFWrapper:
         self._rb_users: np.ndarray | None = None
         self._rb_items: np.ndarray | None = None
         self._valid_items: np.ndarray | None = None
+        self._valid_users: np.ndarray | None = None
         self.user_embeddings: np.ndarray | None = None
         self.item_embeddings: np.ndarray | None = None
 
     def fit(self, ratings, user_to_idx, item_to_idx,
             epochs: int = 50, lr: float = 0.001, reg_lambda: float = 1e-3,
             batch_size: int = 4096, positive_threshold: float = 3.5,
+            source_domain: str = "movie", target_domain: str = "game",
             ) -> dict[str, float]:
         import time
         t0 = time.time()
@@ -53,6 +55,7 @@ class BiTGCFWrapper:
             },
             ratings, user_to_idx, item_to_idx,
             epochs, lr, reg_lambda, batch_size, positive_threshold,
+            source_domain=source_domain, target_domain=target_domain,
         )
 
         # Pre-compute target-domain embeddings after GCN propagation
@@ -64,6 +67,7 @@ class BiTGCFWrapper:
         self.user_embeddings = u[self._rb_users]
         self.item_embeddings = i[self._rb_items]
         self._valid_items = self._rb_items != 0
+        self._valid_users = self._rb_users != 0
 
         n_valid = self._valid_items.sum()
         logger.info("BiTGCF item mapping: %d/%d valid (%.1f%% unmapped)",
@@ -78,6 +82,9 @@ class BiTGCFWrapper:
                 item_indices: Optional[np.ndarray] = None) -> np.ndarray:
         if self.user_embeddings is None:
             raise ValueError("Model not trained yet")
+        if self._valid_users is not None and not self._valid_users[user_idx]:
+            n = self.num_items if item_indices is None else len(item_indices)
+            return np.full(n, -np.inf, dtype=np.float64)
         user_emb = self.user_embeddings[user_idx]
         items = self.item_embeddings if item_indices is None else self.item_embeddings[item_indices]
         scores = (items @ user_emb).astype(np.float64)

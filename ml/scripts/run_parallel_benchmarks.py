@@ -28,38 +28,38 @@ if not VENV_PYTHON.exists():
 # ---------------------------------------------------------------------------
 SINGLE_DOMAIN_MODELS = {
     "MF Explicit": {
-        "script": "single_domain/bench_mf_explicit.py",
+        "script": "bench_mf_explicit.py",
         "type": "single",
     },
     "MF BPR": {
-        "script": "single_domain/bench_mf_bpr.py",
+        "script": "bench_mf_bpr.py",
         "type": "single",
     },
     "LightGCN": {
-        "script": "single_domain/bench_lightgcn.py",
+        "script": "bench_lightgcn.py",
         "type": "single",
     },
     "NCF": {
-        "script": "single_domain/bench_ncf.py",
+        "script": "bench_ncf.py",
         "type": "single",
     },
     "DeepFM": {
-        "script": "single_domain/bench_deepfm.py",
+        "script": "bench_deepfm.py",
         "type": "single",
     },
 }
 
 CROSS_DOMAIN_MODELS = {
     "CMF": {
-        "script": "cross_domain/bench_cmf.py",
+        "script": "bench_cmf.py",
         "type": "cross",
     },
     "DeepAPF": {
-        "script": "cross_domain/bench_deepapf.py",
+        "script": "bench_deepapf.py",
         "type": "cross",
     },
     "Bi-TGCF": {
-        "script": "cross_domain/bench_bi_tgcf.py",
+        "script": "bench_bi_tgcf.py",
         "type": "cross",
     },
 }

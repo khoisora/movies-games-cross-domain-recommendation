@@ -51,6 +51,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from ml.data.data_splitter import leave_last_out_split
 from ml.evaluation.metrics import compute_all_metrics, aggregate_metrics
+from ml.models.id_utils import normalize_id
 
 logger = logging.getLogger(__name__)
 
@@ -169,15 +170,15 @@ def load_cross_domain_split(max_eval_users: int = 2000) -> CrossDomainSplit:
     logger.info("Cross-domain training set: %d (game_train=%d + movies=%d)",
                 len(cross_train), len(game_train), len(movie_df))
 
-    # ── Unified ID mappings ──────────────────────────────────────────────
-    all_users = sorted(set(ratings["user_id"].unique()))
-    all_items = sorted(set(ratings["item_id"].unique()))
+    # ── Unified ID mappings (string keys — consistent with model training) ─
+    all_users = sorted({normalize_id(u) for u in ratings["user_id"].unique()})
+    all_items = sorted({normalize_id(it) for it in ratings["item_id"].unique()})
     user_to_idx = {u: i for i, u in enumerate(all_users)}
     item_to_idx = {it: i for i, it in enumerate(all_items)}
     idx_to_item = {i: it for it, i in item_to_idx.items()}
 
-    game_item_ids = set(game_df["item_id"].unique())
-    movie_item_ids = set(movie_df["item_id"].unique())
+    game_item_ids = {normalize_id(x) for x in game_df["item_id"].unique()}
+    movie_item_ids = {normalize_id(x) for x in movie_df["item_id"].unique()}
     game_item_indices = {item_to_idx[iid] for iid in game_item_ids if iid in item_to_idx}
     movie_item_indices = {item_to_idx[iid] for iid in movie_item_ids if iid in item_to_idx}
 
@@ -188,15 +189,15 @@ def load_cross_domain_split(max_eval_users: int = 2000) -> CrossDomainSplit:
     # ── Pre-build evaluation structures ──────────────────────────────────
     game_test_relevant: dict[int, set[int]] = {}
     for _, row in game_test.iterrows():
-        uid = user_to_idx.get(row["user_id"])
-        iid = item_to_idx.get(row["item_id"])
+        uid = user_to_idx.get(normalize_id(row["user_id"]))
+        iid = item_to_idx.get(normalize_id(row["item_id"]))
         if uid is not None and iid is not None and row["rating"] >= POSITIVE_THRESHOLD:
             game_test_relevant.setdefault(uid, set()).add(iid)
 
     game_train_seen: dict[int, set[int]] = {}
     for _, row in game_train.iterrows():
-        uid = user_to_idx.get(row["user_id"])
-        iid = item_to_idx.get(row["item_id"])
+        uid = user_to_idx.get(normalize_id(row["user_id"]))
+        iid = item_to_idx.get(normalize_id(row["item_id"]))
         if uid is not None and iid is not None:
             game_train_seen.setdefault(uid, set()).add(iid)
 
@@ -210,8 +211,12 @@ def load_cross_domain_split(max_eval_users: int = 2000) -> CrossDomainSplit:
                 len(eval_user_indices), len(game_test_relevant))
 
     # ── Subgroup assignment ──────────────────────────────────────────────
-    user_movie_count: dict[str, int] = movie_df.groupby("user_id").size().to_dict()
-    user_game_count: dict[str, int] = game_df.groupby("user_id").size().to_dict()
+    _mv = movie_df.copy()
+    _mv["_u"] = _mv["user_id"].map(normalize_id)
+    user_movie_count: dict[str, int] = _mv.groupby("_u").size().to_dict()
+    _gv = game_df.copy()
+    _gv["_u"] = _gv["user_id"].map(normalize_id)
+    user_game_count: dict[str, int] = _gv.groupby("_u").size().to_dict()
 
     subgroups: dict[str, list[int]] = {
         "movie_heavy": [], "balanced": [], "game_heavy": [], "sparse_target": [],
@@ -224,6 +229,7 @@ def load_cross_domain_split(max_eval_users: int = 2000) -> CrossDomainSplit:
 
         if gc <= 5:
             subgroups["sparse_target"].append(uid_idx)
+            continue
         if mc > 2 * gc:
             subgroups["movie_heavy"].append(uid_idx)
         elif gc > 2 * mc:
@@ -469,9 +475,9 @@ def load_and_split(
         logger.info("Sampled to %d interactions (%d users)",
                     len(ratings_df), ratings_df["user_id"].nunique())
 
-    # Build ID maps
-    unique_users = sorted(ratings_df["user_id"].unique())
-    unique_items = sorted(ratings_df["item_id"].unique())
+    # Build ID maps (string keys)
+    unique_users = sorted({normalize_id(u) for u in ratings_df["user_id"].unique()})
+    unique_items = sorted({normalize_id(i) for i in ratings_df["item_id"].unique()})
     user_to_idx = {uid: idx for idx, uid in enumerate(unique_users)}
     item_to_idx = {iid: idx for idx, iid in enumerate(unique_items)}
     idx_to_item = {idx: iid for iid, idx in item_to_idx.items()}
@@ -516,16 +522,16 @@ def evaluate_model(
     # Build per-user test set (items with rating >= threshold)
     test_relevant: dict[int, set[int]] = {}
     for _, row in test_df.iterrows():
-        uid = user_to_idx.get(row["user_id"])
-        iid = item_to_idx.get(row["item_id"])
+        uid = user_to_idx.get(normalize_id(row["user_id"]))
+        iid = item_to_idx.get(normalize_id(row["item_id"]))
         if uid is not None and iid is not None and row["rating"] >= POSITIVE_THRESHOLD:
             test_relevant.setdefault(uid, set()).add(iid)
 
     # Build per-user train set (to exclude)
     train_items: dict[int, set[int]] = {}
     for _, row in train_df.iterrows():
-        uid = user_to_idx.get(row["user_id"])
-        iid = item_to_idx.get(row["item_id"])
+        uid = user_to_idx.get(normalize_id(row["user_id"]))
+        iid = item_to_idx.get(normalize_id(row["item_id"]))
         if uid is not None and iid is not None:
             train_items.setdefault(uid, set()).add(iid)
 

@@ -1,4 +1,4 @@
-"""MF Explicit (Surprise SVD) — single-domain benchmark."""
+"""DeepFM (PyTorch) — single-domain benchmark."""
 from __future__ import annotations
 import sys, time
 from pathlib import Path
@@ -11,11 +11,11 @@ for p in (_bench_dir, _root):
 
 from benchmark_common import (
     load_and_split, evaluate_model,
-    save_embedding_artifacts, save_result, save_mappings, setup_logging,
+    save_embedding_artifacts, save_result, save_mappings_simple, setup_logging,
 )
-from ml.models.matrix_factorization import MatrixFactorizationExplicit
+from ml.models.deepfm import DeepFM
 
-ALGO = "MF_Explicit"
+ALGO = "DeepFM"
 
 
 def main() -> None:
@@ -24,17 +24,17 @@ def main() -> None:
     train_df, val_df, test_df, user_to_idx, item_to_idx, idx_to_item, device = \
         load_and_split(domain="game")
     num_users, num_items = len(user_to_idx), len(item_to_idx)
-    save_mappings(user_to_idx, item_to_idx, idx_to_item)
+    save_mappings_simple(user_to_idx, item_to_idx, idx_to_item)
 
     t0 = time.time()
-    mf = MatrixFactorizationExplicit(num_users, num_items, embedding_dim=128, device=device)
-    mf.fit(train_df, user_to_idx, item_to_idx,
-           epochs=100, lr=0.01, reg_lambda=0.005, batch_size=4096)
+    dfm = DeepFM(num_users, num_items, embedding_dim=64, device=device)
+    dfm.fit(train_df, user_to_idx, item_to_idx,
+            epochs=20, lr=0.001, reg_lambda=1e-3, batch_size=4096)
     train_time = time.time() - t0
 
-    metrics = evaluate_model(ALGO, lambda uid: mf.predict(uid), test_df, train_df, user_to_idx, item_to_idx)
+    metrics = evaluate_model(ALGO, lambda uid: dfm.predict(uid), test_df, train_df, user_to_idx, item_to_idx)
 
-    save_embedding_artifacts("mf_explicit", mf.get_user_embeddings(), mf.get_item_embeddings())
+    save_embedding_artifacts("deepfm", dfm.get_user_embeddings(), dfm.get_item_embeddings())
     save_result(ALGO, metrics, train_time)
 
     print(f"Recall@10={metrics.get('recall@10', 0):.4f}")

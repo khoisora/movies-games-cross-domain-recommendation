@@ -29,7 +29,7 @@ def main() -> None:
     # Cross-domain: train on game_train + movie_all
     # reg_lambda=0.0 for BCELoss-based CDR models (internal regularization via reg_weight)
     bi_tgcf.fit(data.cross_train, data.user_to_idx, data.item_to_idx,
-                epochs=10, lr=0.002, reg_lambda=0.0, batch_size=8192)
+                epochs=30, lr=0.002, reg_lambda=0.0, batch_size=8192)
     train_time = time.time() - t0
 
     metrics = evaluate_cross_domain(ALGO, lambda uid: bi_tgcf.predict(uid), data)

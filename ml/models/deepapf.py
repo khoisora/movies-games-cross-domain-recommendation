@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class DeepAPF:
-    """DeepAPF wrapper.  Source domain = games, target domain = movies."""
+    """DeepAPF wrapper. Source = movies, target = games (benchmark evaluates on games)."""
 
     def __init__(self, num_users: int, num_items: int,
                  embedding_dim: int = 64, device: str = "cpu") -> None:
@@ -31,11 +31,12 @@ class DeepAPF:
         self._model = None
         self._rb_users: np.ndarray | None = None
         self._rb_items: np.ndarray | None = None
+        self._valid_users: np.ndarray | None = None
 
     def fit(self, ratings, user_to_idx, item_to_idx,
             epochs: int = 50, lr: float = 0.001, reg_lambda: float = 1e-4,
             batch_size: int = 4096, positive_threshold: float = 3.5,
-            source_domain: str = "game", target_domain: str = "movie",
+            source_domain: str = "movie", target_domain: str = "game",
             ) -> dict[str, float]:
         import time
         t0 = time.time()
@@ -48,8 +49,9 @@ class DeepAPF:
         )
         self._model.eval()
         
-        # Track items with valid recbole mapping (non-padding)
+        # Track items / users with valid recbole mapping (non-padding)
         self._valid_items = self._rb_items != 0
+        self._valid_users = self._rb_users != 0
         n_valid = self._valid_items.sum()
         logger.info("DeepAPF item mapping: %d/%d valid (%.1f%% unmapped)",
                     n_valid, len(self._rb_items),
@@ -62,6 +64,9 @@ class DeepAPF:
                 item_indices: Optional[np.ndarray] = None) -> np.ndarray:
         if self._model is None:
             raise ValueError("Model not trained yet")
+        if self._valid_users is not None and not self._valid_users[user_idx]:
+            n = self.num_items if item_indices is None else len(item_indices)
+            return np.full(n, -np.inf, dtype=np.float64)
 
         rb_u = int(self._rb_users[user_idx])
         rb_items = self._rb_items if item_indices is None else self._rb_items[item_indices]

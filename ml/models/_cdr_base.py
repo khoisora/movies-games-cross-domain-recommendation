@@ -7,7 +7,11 @@ All three CDR models (DeepAPF, BiTGCF, CMF) share the same training pipeline:
   4. Train with CrossDomainTrainer (validation skipped — bench scripts evaluate externally)
   5. Build our_idx → recbole-ID maps for users/items
 
-Source domain = games, target domain = movies.
+Source domain = movies, target domain = games (matches benchmark protocol: rank games).
+
+RecBole assigns overlap / source-only / target-only IDs separately; raw IDs that appear
+only in the source .inter file are absent from ``target_*_remap_dict`` and vice versa.
+Lookups must chain both dicts so every user/item maps to the unified embedding index.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+from collections import ChainMap
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +31,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from recbole_cdr.config import CDRConfig
 from recbole_cdr.data import create_dataset, data_preparation
 from recbole_cdr.trainer import CrossDomainTrainer
+
+from .id_utils import normalize_id, normalize_maps
 
 
 def _write_inter(df: pd.DataFrame, path: Path) -> None:
@@ -48,16 +55,21 @@ def fit_cdr(
     reg_lambda: float,
     batch_size: int,
     positive_threshold: float,
-    source_domain: str = "game",
-    target_domain: str = "movie",
+    source_domain: str = "movie",
+    target_domain: str = "game",
 ):
     """Train a recbole-cdr model; return (model, rb_users, rb_items).
 
-    rb_users[our_idx] = recbole unified ID for the user (0 if not in target domain).
-    rb_items[our_idx] = recbole unified ID for the item (0 = PAD = unmapped game items).
+    rb_users[our_idx] / rb_items[our_idx] = recbole unified IDs (0 = PAD if unknown).
     """
-    src = ratings[ratings["domain"] == source_domain][["user_id", "item_id", "rating"]]
-    tgt = ratings[ratings["domain"] == target_domain][["user_id", "item_id", "rating"]]
+    user_to_idx, item_to_idx = normalize_maps(user_to_idx, item_to_idx)
+
+    src = ratings[ratings["domain"] == source_domain][["user_id", "item_id", "rating"]].copy()
+    tgt = ratings[ratings["domain"] == target_domain][["user_id", "item_id", "rating"]].copy()
+    for d in (src, tgt):
+        d.dropna(subset=["user_id", "item_id"], inplace=True)
+        d["user_id"] = d["user_id"].map(lambda x: normalize_id(x))
+        d["item_id"] = d["item_id"].map(lambda x: normalize_id(x))
 
     tmpdir = tempfile.mkdtemp(prefix=f"{model_name.lower()}_")
     try:
@@ -109,9 +121,15 @@ def fit_cdr(
         # Pass valid_data=None to skip per-epoch validation (bench scripts evaluate externally)
         CrossDomainTrainer(config, model).fit(train_data, None, verbose=False, saved=False)
 
-        # Build our_idx → recbole ID maps
-        u_remap = dataset.target_user_ID_remap_dict
-        i_remap = dataset.target_item_ID_remap_dict
+        # Build our_idx → recbole unified ID maps (must merge source + target remaps)
+        u_remap = ChainMap(
+            dataset.source_user_ID_remap_dict,
+            dataset.target_user_ID_remap_dict,
+        )
+        i_remap = ChainMap(
+            dataset.source_item_ID_remap_dict,
+            dataset.target_item_ID_remap_dict,
+        )
         rb_users = np.zeros(len(user_to_idx), dtype=np.int64)
         rb_items = np.zeros(len(item_to_idx), dtype=np.int64)
         for raw_uid, our_idx in user_to_idx.items():

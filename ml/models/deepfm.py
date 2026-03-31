@@ -23,6 +23,7 @@ import logging
 import time
 
 from .base_recommender import BasePyTorchRecommender
+from .id_utils import map_user_item_columns, normalize_maps
 
 logger = logging.getLogger(__name__)
 
@@ -113,13 +114,13 @@ class DeepFM(BasePyTorchRecommender):
         start_time = time.time()
         device = torch.device(self.device)
 
+        user_to_idx, item_to_idx = normalize_maps(user_to_idx, item_to_idx)
+
         # Build positive + negative samples (vectorised)
         pos = ratings[ratings["rating"] >= positive_threshold].copy()
-        pos["uid"] = pos["user_id"].map(user_to_idx)
-        pos["iid"] = pos["item_id"].map(item_to_idx)
-        pos = pos.dropna(subset=["uid", "iid"])
-        pos["uid"] = pos["uid"].astype(int)
-        pos["iid"] = pos["iid"].astype(int)
+        pos = map_user_item_columns(pos, user_to_idx, item_to_idx)
+        pos["uid"] = pos["_uidx"].astype(int)
+        pos["iid"] = pos["_iidx"].astype(int)
 
         if len(pos) == 0:
             raise ValueError("No valid positive ratings for DeepFM training")

@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 from surprise import SVD, Dataset, Reader
 
+from .id_utils import map_user_item_columns, normalize_id, normalize_maps
+
 # Cornac imports for ALS-based MF
 try:
     from cornac.data.dataset import Dataset as CornacDataset
@@ -60,15 +62,20 @@ class MatrixFactorizationExplicit:
     ) -> dict[str, float]:
         """Train MF model using Surprise SVD with explicit ratings."""
         try:
+            user_to_idx, item_to_idx = normalize_maps(user_to_idx, item_to_idx)
             self.user_to_idx = user_to_idx
             self.item_to_idx = item_to_idx
 
-            # Prepare data for Surprise - use ALL ratings (explicit)
+            # Prepare data for Surprise - use ALL ratings (explicit feedback)
             surprise_rows = []
             for _, row in ratings.iterrows():
-                uid = str(row["user_id"])
-                iid = str(row["item_id"])
-                if row["user_id"] in user_to_idx and row["item_id"] in item_to_idx:
+                try:
+                    uid = normalize_id(row["user_id"])
+                    iid = normalize_id(row["item_id"])
+                except ValueError:
+                    continue
+                if uid in user_to_idx and iid in item_to_idx:
+                    # Use original ratings for explicit feedback
                     surprise_rows.append((uid, iid, float(row["rating"])))
 
             df_surprise = pd.DataFrame(surprise_rows, columns=["user", "item", "rating"])
@@ -80,12 +87,12 @@ class MatrixFactorizationExplicit:
 
             # Build maps: our_idx -> surprise raw id (string)
             self._uid_to_surprise = {}
-            for raw_uid, cornac_idx in user_to_idx.items():
-                self._uid_to_surprise[cornac_idx] = str(raw_uid)
+            for raw_uid, our_idx in user_to_idx.items():
+                self._uid_to_surprise[our_idx] = raw_uid
 
             self._iid_to_surprise = {}
             for raw_iid, our_idx in item_to_idx.items():
-                self._iid_to_surprise[our_idx] = str(raw_iid)
+                self._iid_to_surprise[our_idx] = raw_iid
 
             # Train SVD
             start_time = time.time()
@@ -109,12 +116,10 @@ class MatrixFactorizationExplicit:
             logger.info(f"Item embeddings shape: {self.item_embeddings.shape}")
             return {"final_loss": 0.0, "train_time": train_time}
 
-        except Exception as e:
+        except Exception:
             import traceback
-            logger.error(f"MF training failed: {e}\n{traceback.format_exc()}")
-            self.user_embeddings = np.random.randn(self.num_users, self.embedding_dim) * 0.01
-            self.item_embeddings = np.random.randn(self.num_items, self.embedding_dim) * 0.01
-            return {"final_loss": 0.0, "train_time": 0.0}
+            logger.error("MF (Surprise SVD) training failed:\n%s", traceback.format_exc())
+            raise
 
     def _extract_embeddings(self, trainset):
         """Extract Surprise SVD factors and biases, mapped to our index space."""
@@ -206,12 +211,19 @@ class MatrixFactorization:
     ) -> dict[str, float]:
         """Train MF model using SGD implementation."""
         try:
+            user_to_idx, item_to_idx = normalize_maps(user_to_idx, item_to_idx)
             self.user_to_idx = user_to_idx
             self.item_to_idx = item_to_idx
 
             # Filter positive interactions for implicit feedback
             positive_ratings = ratings[ratings["rating"] >= positive_threshold]
-            logger.info(f"Found {len(positive_ratings)} positive interactions (threshold={positive_threshold})")
+            mapped = map_user_item_columns(positive_ratings, user_to_idx, item_to_idx)
+            if len(mapped) == 0:
+                raise ValueError("No valid positive ratings after user/item ID alignment")
+            logger.info(
+                "SGD MF: %d positive interactions (threshold=%s), %d after ID alignment",
+                len(positive_ratings), positive_threshold, len(mapped),
+            )
 
             # Initialize embeddings randomly
             np.random.seed(42)
@@ -219,9 +231,9 @@ class MatrixFactorization:
             self.item_embeddings = np.random.normal(0, 0.01, (self.num_items, self.embedding_dim))
 
             # Prepare training data
-            user_indices = positive_ratings["user_id"].map(user_to_idx).values
-            item_indices = positive_ratings["item_id"].map(item_to_idx).values
-            
+            user_indices = mapped["_uidx"].astype(np.int64).values
+            item_indices = mapped["_iidx"].astype(np.int64).values
+
             # SGD training
             logger.info(f"Starting SGD training for {epochs} epochs...")
             start_time = time.time()
@@ -259,7 +271,7 @@ class MatrixFactorization:
                     # Compute simple training loss for monitoring
                     sample_preds = np.sum(self.user_embeddings[user_indices[:1000]] * self.item_embeddings[item_indices[:1000]], axis=1)
                     sample_loss = np.mean((1.0 - sample_preds) ** 2)
-                    logger.info(f"SGD epoch {epoch + 1}/{epochs} completed, sample loss: {sample_loss:.4f}")
+                    logger.info(f"MF SGD epoch {epoch + 1}/{epochs} completed, sample loss: {sample_loss:.4f}")
 
             train_time = time.time() - start_time
 
@@ -268,12 +280,10 @@ class MatrixFactorization:
             logger.info(f"Item embeddings shape: {self.item_embeddings.shape}")
             return {"final_loss": 0.0, "train_time": train_time}
 
-        except Exception as e:
+        except Exception:
             import traceback
-            logger.error(f"MF SGD training failed: {e}\n{traceback.format_exc()}")
-            self.user_embeddings = np.random.randn(self.num_users, self.embedding_dim) * 0.01
-            self.item_embeddings = np.random.randn(self.num_items, self.embedding_dim) * 0.01
-            return {"final_loss": 0.0, "train_time": 0.0}
+            logger.error("MF (SGD) training failed:\n%s", traceback.format_exc())
+            raise
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
         """Predict scores using dot-product."""
@@ -343,16 +353,22 @@ class MatrixFactorizationALS:
             return {"final_loss": 0.0, "train_time": 0.0}
             
         try:
+            user_to_idx, item_to_idx = normalize_maps(user_to_idx, item_to_idx)
             self.user_to_idx = user_to_idx
             self.item_to_idx = item_to_idx
 
             # Filter positive interactions for implicit feedback
             cornac_data = []
             for _, row in ratings.iterrows():
-                uid = row["user_id"]
-                iid = row["item_id"]
-                if uid in user_to_idx and iid in item_to_idx and row["rating"] >= positive_threshold:
-                    cornac_data.append((str(uid), str(iid), 1.0))
+                if row["rating"] < positive_threshold:
+                    continue
+                try:
+                    uid = normalize_id(row["user_id"])
+                    iid = normalize_id(row["item_id"])
+                except ValueError:
+                    continue
+                if uid in user_to_idx and iid in item_to_idx:
+                    cornac_data.append((uid, iid, 1.0))
 
             logger.info(f"Preparing Cornac WMF (ALS) with {len(cornac_data)} positive interactions")
 
@@ -380,12 +396,10 @@ class MatrixFactorizationALS:
             logger.info(f"Item embeddings shape: {self.item_embeddings.shape}")
             return {"final_loss": 0.0, "train_time": train_time}
 
-        except Exception as e:
+        except Exception:
             import traceback
-            logger.error(f"MF ALS training failed: {e}\n{traceback.format_exc()}")
-            self.user_embeddings = np.random.randn(self.num_users, self.embedding_dim) * 0.01
-            self.item_embeddings = np.random.randn(self.num_items, self.embedding_dim) * 0.01
-            return {"final_loss": 0.0, "train_time": 0.0}
+            logger.error("MF (Cornac WMF/ALS) training failed:\n%s", traceback.format_exc())
+            raise
 
     def _extract_embeddings(self):
         """Extract Cornac WMF embeddings and map to our index space."""
@@ -399,12 +413,20 @@ class MatrixFactorizationALS:
         cornac_iid_map = self.cornac_dataset.iid_map
 
         for raw_uid, cornac_idx in cornac_uid_map.items():
-            our_idx = self.user_to_idx.get(raw_uid)
+            try:
+                key = normalize_id(raw_uid)
+            except ValueError:
+                continue
+            our_idx = self.user_to_idx.get(key)
             if our_idx is not None and cornac_idx < self.model.U.shape[0]:
                 self.user_embeddings[our_idx] = self.model.U[cornac_idx]
 
         for raw_iid, cornac_idx in cornac_iid_map.items():
-            our_idx = self.item_to_idx.get(raw_iid)
+            try:
+                key = normalize_id(raw_iid)
+            except ValueError:
+                continue
+            our_idx = self.item_to_idx.get(key)
             if our_idx is not None and cornac_idx < self.model.V.shape[0]:
                 self.item_embeddings[our_idx] = self.model.V[cornac_idx]
 

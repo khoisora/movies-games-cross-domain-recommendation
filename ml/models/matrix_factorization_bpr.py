@@ -13,6 +13,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from .id_utils import map_user_item_columns, normalize_maps
+
 logger = logging.getLogger(__name__)
 
 
@@ -52,18 +54,25 @@ class MatrixFactorizationBPR:
     ) -> dict[str, float]:
         """Train MF model using BPR optimization."""
         try:
+            user_to_idx, item_to_idx = normalize_maps(user_to_idx, item_to_idx)
             self.user_to_idx = user_to_idx
             self.item_to_idx = item_to_idx
 
             # Filter positive interactions for implicit feedback
             positive_ratings = ratings[ratings["rating"] >= positive_threshold]
-            logger.info(f"Found {len(positive_ratings)} positive interactions (threshold={positive_threshold})")
+            mapped = map_user_item_columns(positive_ratings, user_to_idx, item_to_idx)
+            if len(mapped) == 0:
+                raise ValueError("No valid positive ratings after user/item ID alignment")
+            logger.info(
+                "BPR: %d positives (threshold=%s), %d after ID alignment",
+                len(positive_ratings), positive_threshold, len(mapped),
+            )
 
             # Build user-item interaction set for negative sampling
-            user_items = {}
-            for _, row in positive_ratings.iterrows():
-                uid = user_to_idx[row["user_id"]]
-                iid = item_to_idx[row["item_id"]]
+            user_items: dict[int, set[int]] = {}
+            for _, row in mapped.iterrows():
+                uid = int(row["_uidx"])
+                iid = int(row["_iidx"])
                 user_items.setdefault(uid, set()).add(iid)
 
             # Initialize embeddings randomly
@@ -136,12 +145,10 @@ class MatrixFactorizationBPR:
             logger.info(f"Item embeddings shape: {self.item_embeddings.shape}")
             return {"final_loss": total_loss / max(n_samples, 1), "train_time": train_time}
 
-        except Exception as e:
+        except Exception:
             import traceback
-            logger.error(f"MF BPR training failed: {e}\n{traceback.format_exc()}")
-            self.user_embeddings = np.random.randn(self.num_users, self.embedding_dim) * 0.01
-            self.item_embeddings = np.random.randn(self.num_items, self.embedding_dim) * 0.01
-            return {"final_loss": 0.0, "train_time": 0.0}
+            logger.error("MF (BPR) training failed:\n%s", traceback.format_exc())
+            raise
 
     def predict(self, user_idx: int, item_indices: Optional[np.ndarray] = None) -> np.ndarray:
         """Predict scores using dot-product."""

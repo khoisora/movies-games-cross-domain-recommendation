@@ -14,6 +14,8 @@ import shutil
 
 logger = logging.getLogger(__name__)
 
+from .id_utils import normalize_id, normalize_maps
+
 from recbole.model.general_recommender import NeuMF as RecBoleNeuMF
 from recbole.data import create_dataset, data_preparation
 from recbole.config import Config
@@ -65,12 +67,15 @@ class NCF:
 
         recbole_data = []
         for _, row in positive_ratings.iterrows():
-            user_id = row["user_id"]
-            item_id = row["item_id"]
+            try:
+                user_id = normalize_id(row["user_id"])
+                item_id = normalize_id(row["item_id"])
+            except ValueError:
+                continue
             if user_id in user_to_idx and item_id in item_to_idx:
                 recbole_data.append({
-                    "user_id:token": str(user_id),
-                    "item_id:token": str(item_id),
+                    "user_id:token": user_id,
+                    "item_id:token": item_id,
                     "rating:float": 1.0,
                 })
 
@@ -94,6 +99,7 @@ class NCF:
         """Train NeuMF model using RecBole."""
         try:
             start_time = time.time()
+            user_to_idx, item_to_idx = normalize_maps(user_to_idx, item_to_idx)
             self.user_to_idx = user_to_idx
             self.item_to_idx = item_to_idx
 
@@ -120,11 +126,15 @@ class NCF:
                 'train_batch_size': batch_size,
                 'learning_rate': lr,
                 'reg_weight': reg_lambda,
-                'eval_args': {'split': {'RS': [0.8, 0.1, 0.1]}, 'order': 'RO'},
+                'eval_args': {'split': {'RS': [0.99, 0.005, 0.005]}, 'order': 'RO'},
                 'metrics': ['Recall', 'NDCG'],
                 'topk': [10],
                 'valid_metric': 'ndcg@10',
                 'eval_step': epochs + 1,
+                # Keep all users/items – RecBole default k-core filtering would drop
+                # users with few interactions, causing near-random predictions
+                'user_inter_num_interval': '[1,inf)',
+                'item_inter_num_interval': '[1,inf)',
                 'device': self.device,
                 'show_progress': False,
                 'state': 'INFO',
@@ -153,13 +163,10 @@ class NCF:
             logger.info(f"Item embeddings shape: {self.item_embeddings.shape}")
             return {"final_loss": 0.0, "train_time": train_time}
 
-        except Exception as e:
-            logger.error(f"NCF training failed: {e}")
+        except Exception:
             import traceback
-            logger.error(traceback.format_exc())
-            self.user_embeddings = np.random.randn(self.num_users, self.embedding_dim) * 0.01
-            self.item_embeddings = np.random.randn(self.num_items, self.embedding_dim) * 0.01
-            return {"final_loss": 0.0, "train_time": 0.0}
+            logger.error("NCF training failed:\n%s", traceback.format_exc())
+            raise
 
     def _build_index_maps(self):
         """Build maps from our index space to RecBole token IDs."""
@@ -168,14 +175,26 @@ class NCF:
 
         self._idx_to_recbole_uid = {}
         for user_token, recbole_id in token2id_user.items():
-            our_idx = self.user_to_idx.get(user_token)
+            if recbole_id == 0:
+                continue
+            try:
+                key = normalize_id(user_token)
+            except ValueError:
+                continue
+            our_idx = self.user_to_idx.get(key)
             if our_idx is not None:
                 self._idx_to_recbole_uid[our_idx] = recbole_id
 
         self._idx_to_recbole_iid = {}
         self._recbole_iid_to_idx = {}
         for item_token, recbole_id in token2id_item.items():
-            our_idx = self.item_to_idx.get(item_token)
+            if recbole_id == 0:
+                continue
+            try:
+                key = normalize_id(item_token)
+            except ValueError:
+                continue
+            our_idx = self.item_to_idx.get(key)
             if our_idx is not None:
                 self._idx_to_recbole_iid[our_idx] = recbole_id
                 self._recbole_iid_to_idx[recbole_id] = our_idx
@@ -204,12 +223,24 @@ class NCF:
             token2id_item = self.dataset.field2token_id['item_id']
 
             for user_token, recbole_id in token2id_user.items():
-                our_idx = self.user_to_idx.get(user_token)
+                if recbole_id == 0:
+                    continue
+                try:
+                    key = normalize_id(user_token)
+                except ValueError:
+                    continue
+                our_idx = self.user_to_idx.get(key)
                 if our_idx is not None and recbole_id < all_user_emb.shape[0]:
                     self.user_embeddings[our_idx] = all_user_emb[recbole_id]
 
             for item_token, recbole_id in token2id_item.items():
-                our_idx = self.item_to_idx.get(item_token)
+                if recbole_id == 0:
+                    continue
+                try:
+                    key = normalize_id(item_token)
+                except ValueError:
+                    continue
+                our_idx = self.item_to_idx.get(key)
                 if our_idx is not None and recbole_id < all_item_emb.shape[0]:
                     self.item_embeddings[our_idx] = all_item_emb[recbole_id]
 

@@ -12,6 +12,7 @@ import logging
 import sys
 import tempfile
 import time
+from collections import ChainMap
 from pathlib import Path
 from typing import Optional
 
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 class DeepAPFOptimized:
-    """Optimized DeepAPF wrapper with minimal file I/O. Source domain = games, target domain = movies."""
+    """Optimized DeepAPF. Source = movies, target = games (benchmark evaluates on games)."""
 
     def __init__(self, num_users: int, num_items: int,
                  embedding_dim: int = 64, device: str = "cpu") -> None:
@@ -43,6 +44,7 @@ class DeepAPFOptimized:
         self._rb_users: np.ndarray | None = None  # our_idx → recbole unified id
         self._rb_items: np.ndarray | None = None
         self._valid_items: np.ndarray | None = None  # mask: True for items with valid recbole mapping
+        self._valid_users: np.ndarray | None = None
         self.user_embeddings: np.ndarray | None = None
         self.item_embeddings: np.ndarray | None = None
 
@@ -63,8 +65,8 @@ class DeepAPFOptimized:
 
         # Pass ALL ratings (not just positive) - RecBole's threshold config
         # handles positive/negative classification, giving more training signal
-        src = ratings[ratings["domain"] == "game"][["user_id", "item_id", "rating"]]
-        tgt = ratings[ratings["domain"] == "movie"][["user_id", "item_id", "rating"]]
+        src = ratings[ratings["domain"] == "movie"][["user_id", "item_id", "rating"]]
+        tgt = ratings[ratings["domain"] == "game"][["user_id", "item_id", "rating"]]
 
         # Use memory-backed temporary directory (faster than disk)
         tmpdir = tempfile.mkdtemp(prefix="deepapf_opt_")
@@ -118,9 +120,14 @@ class DeepAPFOptimized:
                 train_data, valid_data, verbose=False, saved=False
             )
 
-            # Optimized ID mapping (no sorting)
-            u_remap = dataset.target_user_ID_remap_dict
-            i_remap = dataset.target_item_ID_remap_dict
+            u_remap = ChainMap(
+                dataset.source_user_ID_remap_dict,
+                dataset.target_user_ID_remap_dict,
+            )
+            i_remap = ChainMap(
+                dataset.source_item_ID_remap_dict,
+                dataset.target_item_ID_remap_dict,
+            )
             
             # Pre-allocate and map directly
             self._rb_users = np.zeros(len(user_to_idx), dtype=np.int64)
@@ -130,8 +137,9 @@ class DeepAPFOptimized:
                 self._rb_users[our_idx] = u_remap.get(raw_uid, 0)
             for raw_iid, our_idx in item_to_idx.items():
                 self._rb_items[our_idx] = i_remap.get(raw_iid, 0)
-            # Track items with valid recbole mapping (non-padding)
+            # Track items / users with valid recbole mapping (non-padding)
             self._valid_items = self._rb_items != 0
+            self._valid_users = self._rb_users != 0
             n_valid = self._valid_items.sum()
             logger.info("DeepAPF item mapping: %d/%d valid (%.1f%% unmapped)",
                         n_valid, len(self._rb_items),
@@ -165,6 +173,9 @@ class DeepAPFOptimized:
                 item_indices: Optional[np.ndarray] = None) -> np.ndarray:
         if self.user_embeddings is None:
             raise ValueError("Model not trained yet")
+        if self._valid_users is not None and not self._valid_users[user_idx]:
+            n = self.num_items if item_indices is None else len(item_indices)
+            return np.full(n, -np.inf, dtype=np.float64)
         user_emb = self.user_embeddings[user_idx]
         items = self.item_embeddings if item_indices is None else self.item_embeddings[item_indices]
         scores = (items @ user_emb).astype(np.float64)
