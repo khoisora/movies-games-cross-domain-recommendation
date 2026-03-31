@@ -240,7 +240,6 @@ class MatrixFactorization:
             
             n_samples = len(user_indices)
             for epoch in range(epochs):
-                # Shuffle data each epoch
                 perm = np.random.permutation(n_samples)
                 
                 for start_idx in range(0, n_samples, batch_size):
@@ -248,27 +247,22 @@ class MatrixFactorization:
                     batch_users = user_indices[perm[start_idx:end_idx]]
                     batch_items = item_indices[perm[start_idx:end_idx]]
                     
-                    # Compute predictions
                     user_emb = self.user_embeddings[batch_users]
                     item_emb = self.item_embeddings[batch_items]
                     predictions = np.sum(user_emb * item_emb, axis=1)
                     
-                    # For implicit feedback, target is 1.0
-                    targets = np.ones(len(predictions))
-                    errors = targets - predictions
+                    errors = 1.0 - predictions  # implicit target = 1.0
                     
-                    # Update embeddings using SGD
-                    for i, (u, item, error) in enumerate(zip(batch_users, batch_items, errors)):
-                        # Update user embedding
-                        user_grad = -2 * error * self.item_embeddings[item] + 2 * reg_lambda * self.user_embeddings[u]
-                        self.user_embeddings[u] -= lr * user_grad
-                        
-                        # Update item embedding
-                        item_grad = -2 * error * self.user_embeddings[u] + 2 * reg_lambda * self.item_embeddings[item]
-                        self.item_embeddings[item] -= lr * item_grad
+                    # Vectorized gradient update
+                    err_col = errors[:, np.newaxis]  # (B, 1)
+                    user_grad = -2 * err_col * item_emb + 2 * reg_lambda * user_emb
+                    item_grad = -2 * err_col * user_emb + 2 * reg_lambda * item_emb
+                    
+                    # Scatter-subtract: np.add.at handles duplicate indices correctly
+                    np.add.at(self.user_embeddings, batch_users, -lr * user_grad)
+                    np.add.at(self.item_embeddings, batch_items, -lr * item_grad)
 
                 if (epoch + 1) % 5 == 0:
-                    # Compute simple training loss for monitoring
                     sample_preds = np.sum(self.user_embeddings[user_indices[:1000]] * self.item_embeddings[item_indices[:1000]], axis=1)
                     sample_loss = np.mean((1.0 - sample_preds) ** 2)
                     logger.info(f"MF SGD epoch {epoch + 1}/{epochs} completed, sample loss: {sample_loss:.4f}")

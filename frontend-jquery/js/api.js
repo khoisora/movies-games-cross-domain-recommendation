@@ -1,132 +1,91 @@
-// API Service - Handles all communication with the backend
+// API Service — all backend calls via jQuery $.ajax
 class ApiService {
     constructor() {
         this.baseUrl = 'http://localhost:8000';
         this.currentUser = null;
     }
 
-    // Generic request method
-    async request(endpoint, options = {}) {
-        const url = `${this.baseUrl}${endpoint}`;
-        const defaultOptions = {
-            headers: {
-                'Content-Type': 'application/json',
-            },
-        };
-        
-        const finalOptions = { ...defaultOptions, ...options };
-        
-        try {
-            const response = await fetch(url, finalOptions);
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-            return await response.json();
-        } catch (error) {
-            console.error('API request failed:', error);
-            throw error;
-        }
-    }
-
-    // Get all users
-    async getUsers() {
-        return this.request('/api/users');
-    }
-
-    // Get user details
-    async getUser(userId) {
-        return this.request(`/api/users/${userId}`);
-    }
-
-    // Get items
-    async getItems(page = 1, limit = 20, domain = '', search = '') {
-        const params = new URLSearchParams({
-            page: page.toString(),
-            limit: limit.toString(),
+    _request(endpoint, options = {}) {
+        return $.ajax($.extend({
+            url: this.baseUrl + endpoint,
+            contentType: 'application/json',
+            dataType: 'json',
+        }, options)).catch((xhr) => {
+            const msg = xhr.responseJSON?.detail || xhr.statusText || 'Request failed';
+            console.error('API error', endpoint, msg);
+            throw new Error(msg);
         });
-        
+    }
+
+    getUsers(limit = 100) {
+        return this._request(`/api/users?limit=${limit}&mapped_only=true`);
+    }
+
+    getUser(userId) {
+        return this._request(`/api/users/${encodeURIComponent(userId)}`);
+    }
+
+    getUserStats(userId) {
+        return this._request(`/api/users/${encodeURIComponent(userId)}/stats`);
+    }
+
+    getItems(page = 1, limit = 20, domain = '', search = '') {
+        const params = new URLSearchParams({ page, limit });
         if (domain) params.append('domain', domain);
         if (search) params.append('search', search);
-        
-        return this.request(`/api/items?${params.toString()}`);
+        return this._request(`/api/items?${params}`);
     }
 
-    // Get item details
-    async getItem(itemId) {
-        return this.request(`/api/items/${itemId}`);
+    getItem(itemId) {
+        return this._request(`/api/items/${encodeURIComponent(itemId)}`);
     }
 
-    // Get recommendations for a user
-    async getRecommendations(userId, algorithm = 'hybrid') {
-        return this.request(`/api/recommendations/${userId}?algorithm=${algorithm}`);
+    getRecommendations(userId, algorithm = 'mf', limit = 20) {
+        return this._request(
+            `/api/recommendations/${encodeURIComponent(userId)}?algorithm=${algorithm}&limit=${limit}`
+        );
     }
 
-    // Rate an item
-    async rateItem(userId, itemId, rating) {
-        return this.request(`/api/ratings`, {
+    rateItem(userId, itemId, rating) {
+        return this._request('/api/ratings', {
             method: 'POST',
-            body: JSON.stringify({
-                user_id: userId,
-                item_id: itemId,
-                rating: rating
-            })
+            data: JSON.stringify({ user_id: userId, item_id: itemId, rating }),
         });
     }
 
-    // Get user ratings
-    async getUserRatings(userId) {
-        return this.request(`/api/ratings/${userId}`);
+    getUserRatings(userId, limit = 100) {
+        return this._request(
+            `/api/ratings/${encodeURIComponent(userId)}?limit=${limit}`
+        );
     }
 
-    // Get user statistics
-    async getUserStats(userId) {
-        return this.request(`/api/users/${userId}/stats`);
-    }
-
-    // Search items
-    async searchItems(query, domain = '') {
-        const params = new URLSearchParams({
-            q: query,
-        });
-        
+    searchItems(query, domain = '', limit = 20) {
+        const params = new URLSearchParams({ q: query, limit });
         if (domain) params.append('domain', domain);
-        
-        return this.request(`/api/search?${params.toString()}`);
+        return this._request(`/api/search?${params}`);
     }
 
-    // Get trending items
-    async getTrendingItems(domain = '', limit = 10) {
-        const params = new URLSearchParams({
-            limit: limit.toString(),
-        });
-        
+    getTrendingItems(domain = '', limit = 10) {
+        const params = new URLSearchParams({ limit });
         if (domain) params.append('domain', domain);
-        
-        return this.request(`/api/trending?${params.toString()}`);
+        return this._request(`/api/trending?${params}`);
     }
 
-    // Get similar items
-    async getSimilarItems(itemId, limit = 10) {
-        return this.request(`/api/items/${itemId}/similar?limit=${limit}`);
+    getSimilarItems(itemId, limit = 10) {
+        return this._request(
+            `/api/items/${encodeURIComponent(itemId)}/similar?limit=${limit}`
+        );
     }
 
-    // Get explanation for recommendation
-    async getExplanation(userId, itemId) {
-        return this.request(`/api/explanations/${userId}/${itemId}`);
+    healthCheck() {
+        return this._request('/health');
     }
 
-    // Health check
-    async healthCheck() {
-        return this.request('/health');
-    }
-
-    // Set current user
     setCurrentUser(userId) {
         this.currentUser = userId;
         localStorage.setItem('currentUserId', userId);
     }
 
-    // Get current user
     getCurrentUser() {
         if (!this.currentUser) {
             this.currentUser = localStorage.getItem('currentUserId');
@@ -134,12 +93,10 @@ class ApiService {
         return this.currentUser;
     }
 
-    // Clear current user
     clearCurrentUser() {
         this.currentUser = null;
         localStorage.removeItem('currentUserId');
     }
 }
 
-// Global API instance
 window.apiService = new ApiService();

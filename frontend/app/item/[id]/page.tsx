@@ -62,6 +62,12 @@ export default function ItemDetailPage() {
       const res = await submitRating({ user_id: userId, item_idx: itemIdx, rating });
       setRatingMsg(res.message);
       setTimeout(() => setRatingMsg(""), 3000);
+      try {
+        localStorage.setItem(
+          "crossrec_needs_refresh",
+          JSON.stringify({ userId, ts: Date.now() }),
+        );
+      } catch {}
     } catch (e: any) {
       setRatingMsg(e.message || "Failed");
     }
@@ -261,16 +267,6 @@ export default function ItemDetailPage() {
           </div>
         </div>
 
-        {/* Interactive Knowledge Graph — enlarged */}
-        {graph && graph.nodes.length > 1 && (
-          <div className="mt-10">
-            <h2 className="mb-2 flex items-center gap-2 text-xl font-bold text-white">
-              <Network className="h-5 w-5 text-indigo-400" /> Content Similarity Graph
-            </h2>
-            <p className="mb-4 text-sm text-gray-500">{graph.explanation_text}</p>
-            <InteractiveGraph graph={graph} currentItemIdx={itemIdx} userId={userId} router={router} />
-          </div>
-        )}
 
         {/* Similar Items Cards */}
         {similarItems.length > 0 && (

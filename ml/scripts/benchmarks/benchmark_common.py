@@ -79,6 +79,20 @@ def setup_logging(level: str = "INFO") -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def monitor_training_progress(start_time: float, model_name: str, total_epochs: int = None) -> None:
+    """Log training progress to show model is not stuck."""
+    elapsed = time.time() - start_time
+    if total_epochs:
+        # Estimate progress if we know total epochs
+        avg_epoch_time = elapsed / 10  # Rough estimate after 10 epochs
+        estimated_total = avg_epoch_time * total_epochs
+        progress_pct = min(100, (elapsed / estimated_total) * 100)
+        logger.info(f"{model_name} training progress: ~{progress_pct:.1f}% complete ({elapsed:.1f}s elapsed)")
+    else:
+        # Just log elapsed time for models without clear epoch count
+        logger.info(f"{model_name} training in progress... ({elapsed:.1f}s elapsed)")
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Cross-domain split
 # ═══════════════════════════════════════════════════════════════════════════
@@ -127,12 +141,18 @@ class CrossDomainSplit:
         return len(self.item_to_idx)
 
 
-def load_cross_domain_split(max_eval_users: int = 2000) -> CrossDomainSplit:
+def load_cross_domain_split(
+    max_eval_users: int = 2000,
+    max_interactions: int | None = None,
+) -> CrossDomainSplit:
     """Load ratings.parquet → per-user game split + full movie source.
 
     Args:
         max_eval_users: Cap on evaluation users (for speed during dev).
                         Set to None to evaluate all test users.
+        max_interactions: Optional cap for faster benchmarks. If set, we
+                          downsample by users (per domain) to keep user
+                          histories intact.
     """
     data_path = DATA_DIR / "ratings.parquet"
     logger.info("Loading %s", data_path)
@@ -144,6 +164,26 @@ def load_cross_domain_split(max_eval_users: int = 2000) -> CrossDomainSplit:
 
     movie_df = ratings[ratings["domain"] == "movie"].copy()
     game_df = ratings[ratings["domain"] == "game"].copy()
+
+    # User-based sampling (keeps per-user history intact)
+    if max_interactions is not None:
+        rng = np.random.RandomState(SEED)
+
+        def _sample_by_users(df: pd.DataFrame, domain: str) -> pd.DataFrame:
+            if len(df) <= max_interactions:
+                return df
+            users = df["user_id"].unique()
+            target_users = max(1, max_interactions // 10)  # ~10 interactions/user
+            if target_users >= len(users):
+                return df
+            sampled = rng.choice(users, size=target_users, replace=False)
+            out = df[df["user_id"].isin(sampled)].copy()
+            logger.info("Sampled %s to %d interactions (%d users)",
+                        domain, len(out), out["user_id"].nunique())
+            return out
+
+        movie_df = _sample_by_users(movie_df, "movie")
+        game_df = _sample_by_users(game_df, "game")
 
     # ── Per-user leave-last-out on game interactions ─────────────────────
     game_train_rows, game_val_rows, game_test_rows = [], [], []
@@ -171,11 +211,13 @@ def load_cross_domain_split(max_eval_users: int = 2000) -> CrossDomainSplit:
                 len(cross_train), len(game_train), len(movie_df))
 
     # ── Unified ID mappings (string keys — consistent with model training) ─
-    all_users = sorted({normalize_id(u) for u in ratings["user_id"].unique()})
-    all_items = sorted({normalize_id(it) for it in ratings["item_id"].unique()})
+    # Use the (possibly sampled) data for consistent index spaces.
+    ratings_used = pd.concat([movie_df, game_df], ignore_index=True)
+    all_users = sorted({normalize_id(u) for u in ratings_used["user_id"].unique()})
+    all_items = sorted({normalize_id(it) for it in ratings_used["item_id"].unique()})
     user_to_idx = {u: i for i, u in enumerate(all_users)}
     item_to_idx = {it: i for i, it in enumerate(all_items)}
-    idx_to_item = {i: it for it, i in item_to_idx.items()}
+    idx_to_item = {idx: iid for iid, idx in item_to_idx.items()}
 
     game_item_ids = {normalize_id(x) for x in game_df["item_id"].unique()}
     movie_item_ids = {normalize_id(x) for x in movie_df["item_id"].unique()}
@@ -416,17 +458,17 @@ def save_result(algo: str, metrics: dict[str, Any], train_time: float = 0.0) -> 
 
 
 def save_mappings(data: CrossDomainSplit) -> None:
-    """Save ID mappings to artifacts/demo/."""
+    """Save ID mappings to artifacts/demo/ with cross_domain_ prefix."""
     DEMO_DIR.mkdir(parents=True, exist_ok=True)
     for name, mapping in [
-        ("user_to_idx", data.user_to_idx),
-        ("item_to_idx", data.item_to_idx),
-        ("idx_to_item", data.idx_to_item),
+        ("cross_domain_user_to_idx", data.user_to_idx),
+        ("cross_domain_item_to_idx", data.item_to_idx),
+        ("cross_domain_idx_to_item", data.idx_to_item),
     ]:
         (DEMO_DIR / f"{name}.json").write_text(
             json.dumps({str(k): v for k, v in mapping.items()}, indent=0)
         )
-    logger.info("Saved mappings to %s", DEMO_DIR)
+    logger.info("Saved cross-domain mappings to %s", DEMO_DIR)
 
 
 def save_mappings_simple(user_to_idx: dict, item_to_idx: dict, idx_to_item: dict) -> None:
@@ -519,21 +561,23 @@ def evaluate_model(
         item_to_idx: Item ID -> index mapping.
         max_users: Limit number of users to evaluate (for speed).
     """
-    # Build per-user test set (items with rating >= threshold)
+    # Build per-user test set (items with rating >= threshold) — vectorized
     test_relevant: dict[int, set[int]] = {}
-    for _, row in test_df.iterrows():
-        uid = user_to_idx.get(normalize_id(row["user_id"]))
-        iid = item_to_idx.get(normalize_id(row["item_id"]))
-        if uid is not None and iid is not None and row["rating"] >= POSITIVE_THRESHOLD:
-            test_relevant.setdefault(uid, set()).add(iid)
+    _t = test_df[test_df["rating"] >= POSITIVE_THRESHOLD].copy()
+    _t["_uid"] = _t["user_id"].map(lambda v: user_to_idx.get(normalize_id(v)))
+    _t["_iid"] = _t["item_id"].map(lambda v: item_to_idx.get(normalize_id(v)))
+    _t = _t.dropna(subset=["_uid", "_iid"])
+    for uid, grp in _t.groupby("_uid"):
+        test_relevant[int(uid)] = set(grp["_iid"].astype(int))
 
-    # Build per-user train set (to exclude)
+    # Build per-user train set (to exclude) — vectorized
     train_items: dict[int, set[int]] = {}
-    for _, row in train_df.iterrows():
-        uid = user_to_idx.get(normalize_id(row["user_id"]))
-        iid = item_to_idx.get(normalize_id(row["item_id"]))
-        if uid is not None and iid is not None:
-            train_items.setdefault(uid, set()).add(iid)
+    _tr = train_df.copy()
+    _tr["_uid"] = _tr["user_id"].map(lambda v: user_to_idx.get(normalize_id(v)))
+    _tr["_iid"] = _tr["item_id"].map(lambda v: item_to_idx.get(normalize_id(v)))
+    _tr = _tr.dropna(subset=["_uid", "_iid"])
+    for uid, grp in _tr.groupby("_uid"):
+        train_items[int(uid)] = set(grp["_iid"].astype(int))
 
     # Evaluate
     eval_users = sorted(test_relevant.keys())

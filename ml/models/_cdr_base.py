@@ -95,8 +95,11 @@ def fit_cdr(
             "learning_rate": lr, "weight_decay": reg_lambda,
             # recbole 1.2+ uses train_neg_sample_args (old neg_sampling key is ignored)
             "train_neg_sample_args": {
-                "distribution": "uniform", "sample_num": 1,
-                "alpha": "none", "dynamic": False, "candidate_num": 0,
+                # Popularity-biased negatives improve top-K by training against
+                # more competitive items than uniform random sampling.
+                "distribution": "popularity", "sample_num": 1,
+                # RecBole expects numeric alpha for popularity; 0.75 is a common choice.
+                "alpha": 0.75, "dynamic": False, "candidate_num": 0,
             },
             "user_link_file_path": None, "item_link_file_path": None,
             # Minimal eval config (only used if validation is enabled)

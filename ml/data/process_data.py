@@ -13,14 +13,17 @@ from __future__ import annotations
 import gzip
 import json
 import logging
-import os
-import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator, Literal, Optional
 
 import pandas as pd
+
+try:
+    from .item_dedup import deduplicate_dataset
+except ImportError:
+    from ml.data.item_dedup import deduplicate_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -129,20 +132,25 @@ def parse_review_line(line: str, domain: Literal["movie", "game"]) -> Optional[R
 
     user_id = obj.get("user_id") or obj.get("reviewerID")
     asin = obj.get("parent_asin") or obj.get("asin")
-    rating = obj.get("rating") or obj.get("overall")
+    rating = obj.get("rating") if obj.get("rating") is not None else obj.get("overall")
     text = obj.get("text") or obj.get("reviewText")
     ts_raw = obj.get("timestamp") or obj.get("unixReviewTime")
 
     if not user_id or not asin or rating is None:
         return None
 
+    _AMAZON_LAUNCH = datetime(1994, 1, 1)
+    _TS_CEILING = datetime(2035, 1, 1)
     ts = None
     if ts_raw:
         try:
             if isinstance(ts_raw, (int, float)):
-                ts = datetime.fromtimestamp(ts_raw / 1000 if ts_raw > 1e12 else ts_raw)
+                epoch = ts_raw / 1000 if ts_raw > 1e12 else float(ts_raw)
+                candidate = datetime.fromtimestamp(epoch)
             else:
-                ts = datetime.fromisoformat(str(ts_raw))
+                candidate = datetime.fromisoformat(str(ts_raw))
+            if _AMAZON_LAUNCH <= candidate <= _TS_CEILING:
+                ts = candidate
         except (ValueError, OSError):
             pass
 
@@ -312,6 +320,19 @@ def load_metadata_to_dataframe(
     return df
 
 
+def _is_actual_game(categories: Optional[str]) -> bool:
+    """Check if item is an actual game (not accessories, consoles, subscriptions, etc).
+    
+    Actual games have ', Games' or ', Games,' in their categories string.
+    e.g. 'Video Games, PlayStation 4, Games' -> True
+         'Video Games, PlayStation 4, Accessories, Controllers' -> False
+    """
+    if not categories:
+        return False
+    # Check for Games as a standalone category segment
+    return ", Games" in categories or categories.endswith(", Games")
+
+
 def build_unified_dataset(
     movie_reviews_path: Path,
     game_reviews_path: Path,
@@ -348,6 +369,13 @@ def build_unified_dataset(
         items_records.append(movie_meta)
     if game_meta_path and game_meta_path.exists():
         game_meta = load_metadata_to_dataframe(game_meta_path, "game")
+        # Filter game items to only include actual games (not accessories, consoles, etc)
+        before_count = len(game_meta)
+        game_meta = game_meta[game_meta["categories"].apply(_is_actual_game)].copy()
+        logger.info(
+            "Filtered game items: %d -> %d (removed %d non-game items like accessories/consoles)",
+            before_count, len(game_meta), before_count - len(game_meta),
+        )
         items_records.append(game_meta)
 
     if items_records:
@@ -357,6 +385,15 @@ def build_unified_dataset(
         logger.error("No item metadata records found. Cannot proceed without item data.")
         logger.error("Please check if metadata files exist and are accessible.")
         raise SystemExit("No item records found in dataset files.")
+
+    # Filter ratings to only keep items that exist in items_df
+    valid_items = set(items_df["external_id"])
+    ratings_before = len(ratings)
+    ratings = ratings[ratings["item_id"].isin(valid_items)].copy()
+    logger.info(
+        "Filtered ratings after item filtering: %d -> %d",
+        ratings_before, len(ratings),
+    )
 
     logger.info(
         "Unified dataset: %d ratings, %d items (%d users)",
@@ -413,7 +450,6 @@ def build_cross_domain_dataset(
             items = pd.concat([movies, games], ignore_index=True)
             
             # Load and verify metadata
-            import json
             with open(metadata_file, 'r') as f:
                 metadata = json.load(f)
             
@@ -425,26 +461,40 @@ def build_cross_domain_dataset(
             }
             
             params_match = all(
-                metadata.get(key) == expected_value 
+                metadata.get(key) == expected_value
                 for key, expected_value in expected_params.items()
             )
-            
-            if params_match:
+
+            _source_file_map = {
+                'movies_reviews': AMAZON_REVIEW_FILES['movies'],
+                'games_reviews': AMAZON_REVIEW_FILES['games'],
+                'movies_meta': AMAZON_META_FILES['movies'],
+                'games_meta': AMAZON_META_FILES['games'],
+            }
+            saved_mtimes = metadata.get('source_mtimes', {})
+            mtimes_match = all(
+                saved_mtimes.get(name) == (path.stat().st_mtime if path.exists() else None)
+                for name, path in _source_file_map.items()
+            )
+
+            if params_match and mtimes_match:
                 n_users = ratings['user_id'].nunique()
                 n_items = ratings['item_id'].nunique()
                 n_ratings = len(ratings)
                 density = n_ratings / (n_users * n_items)
-                
+
                 logger.info(f"Loaded existing dataset with matching parameters:")
                 logger.info(f"  Users: {n_users:,}")
                 logger.info(f"  Items: {n_items:,}")
                 logger.info(f"  Ratings: {n_ratings:,}")
                 logger.info(f"  Density: {density:.6f}")
                 logger.info(f"  Processing date: {metadata.get('processing_date')}")
-                
+
                 return ratings, items, density
-            else:
+            elif not params_match:
                 logger.info("Parameters changed, reprocessing dataset...")
+            else:
+                logger.info("Source files changed, reprocessing dataset...")
     
     # Check for local datasets in raw directory
     
@@ -475,8 +525,6 @@ def build_cross_domain_dataset(
     # Apply item deduplication before filtering
     logger.info("Applying item deduplication...")
     logger.info(f"Before dedup: {len(ratings)} ratings, {len(items)} items")
-    sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-    from ml.data.item_dedup import deduplicate_dataset
     ratings, items = deduplicate_dataset(ratings, items)
     logger.info(f"After dedup: {len(ratings)} ratings, {len(items)} items")
     
@@ -547,8 +595,6 @@ def build_cross_domain_dataset(
     games.to_parquet(games_parquet_file, compression='snappy')
     
     # Save metadata
-    import json
-    from datetime import datetime
     metadata = {
         'processing_date': datetime.now().isoformat(),
         'min_user_ratings': min_user_ratings,
@@ -566,6 +612,12 @@ def build_cross_domain_dataset(
             'game_ratings': len(game_ratings),
             'cross_domain_ratings': len(cross_domain_ratings),
             'cross_domain_users': len(overlap_users),
+        },
+        'source_mtimes': {
+            'movies_reviews': AMAZON_REVIEW_FILES['movies'].stat().st_mtime if AMAZON_REVIEW_FILES['movies'].exists() else None,
+            'games_reviews': AMAZON_REVIEW_FILES['games'].stat().st_mtime if AMAZON_REVIEW_FILES['games'].exists() else None,
+            'movies_meta': AMAZON_META_FILES['movies'].stat().st_mtime if AMAZON_META_FILES['movies'].exists() else None,
+            'games_meta': AMAZON_META_FILES['games'].stat().st_mtime if AMAZON_META_FILES['games'].exists() else None,
         },
         'source_data': {
             'movies_reviews': str(AMAZON_REVIEW_FILES['movies']),

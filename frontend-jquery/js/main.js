@@ -489,69 +489,56 @@ class CrossRecApp {
         }
     }
 
-    // Load performance chart
+    // Load performance chart from live benchmark results
     async loadPerformanceChart() {
         const canvas = $('#performance-chart');
         if (!canvas.length) return;
-        
+
         try {
-            // This would typically come from an API endpoint
-            // For now, using mock data
-            const data = {
-                labels: ['MF', 'NCF', 'LightGCN', 'CMF', 'EMCDR', 'Bi-TGCF'],
-                datasets: [
-                    {
-                        label: 'NDCG@10',
-                        data: [0.0028, 0.0001, 0.0060, 0.0004, 0.0000, null],
-                        backgroundColor: 'rgba(13, 110, 253, 0.5)',
-                        borderColor: 'rgba(13, 110, 253, 1)',
-                        borderWidth: 1
-                    },
-                    {
-                        label: 'Recall@10',
-                        data: [0.0060, 0.0005, 0.0120, 0.0010, 0.0000, null],
-                        backgroundColor: 'rgba(25, 135, 84, 0.5)',
-                        borderColor: 'rgba(25, 135, 84, 1)',
-                        borderWidth: 1
-                    }
-                ]
-            };
-            
-            const config = {
+            const results = await window.apiService._request('/api/results');
+            const labels = Object.keys(results);
+            const ndcg  = labels.map(k => results[k]['ndcg@10']   ?? null);
+            const recall = labels.map(k => results[k]['recall@10'] ?? null);
+
+            new Chart(canvas[0], {
                 type: 'bar',
-                data: data,
+                data: {
+                    labels,
+                    datasets: [
+                        {
+                            label: 'NDCG@10',
+                            data: ndcg,
+                            backgroundColor: 'rgba(13, 110, 253, 0.6)',
+                            borderColor: 'rgba(13, 110, 253, 1)',
+                            borderWidth: 1,
+                        },
+                        {
+                            label: 'Recall@10',
+                            data: recall,
+                            backgroundColor: 'rgba(25, 135, 84, 0.6)',
+                            borderColor: 'rgba(25, 135, 84, 1)',
+                            borderWidth: 1,
+                        },
+                    ],
+                },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
                     plugins: {
-                        title: {
-                            display: true,
-                            text: 'Algorithm Performance Comparison'
+                        title: { display: true, text: 'Algorithm Performance Comparison (live results)' },
+                        legend: { display: true },
+                        tooltip: {
+                            callbacks: {
+                                label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y?.toFixed(4) ?? 'N/A'}`,
+                            },
                         },
-                        legend: {
-                            display: true
-                        }
                     },
                     scales: {
-                        y: {
-                            beginAtZero: true,
-                            title: {
-                                display: true,
-                                text: 'Score'
-                            }
-                        },
-                        x: {
-                            title: {
-                                display: true,
-                                text: 'Algorithm'
-                            }
-                        }
-                    }
-                }
-            };
-            
-            new Chart(canvas[0], config);
-            
+                        y: { beginAtZero: true, title: { display: true, text: 'Score' } },
+                        x: { title: { display: true, text: 'Algorithm' } },
+                    },
+                },
+            });
         } catch (error) {
             console.error('Failed to load performance chart:', error);
         }

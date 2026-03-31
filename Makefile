@@ -1,6 +1,6 @@
 # Makefile for MoviesGamesRecommender
 
-.PHONY: help run stop benchmark bench-all bench-parallel bench-aggregate clean setup \
+.PHONY: help run stop backend frontend benchmark bench-all bench-parallel bench-aggregate clean setup \
         bench-mf bench-cmf bench-ncf bench-lightgcn bench-two_tower bench-deepfm bench-deepapf plots
 
 PYTHON ?= python
@@ -30,17 +30,25 @@ help:
 	@echo "  make setup           - Install Python dependencies"
 	@echo ""
 
-# ── Server ────────────────────────────────────────────────────────────────────
+# ── Server (backend + frontend) ───────────────────────────────────────────────
 
-run:
-	@pkill -f "uvicorn backend.demo.main" 2>/dev/null || true
+run: backend frontend
+
+backend:
+	@pkill -f "uvicorn backend.app_sqlite:app" 2>/dev/null || true
 	@sleep 1
-	@echo "Starting server on http://localhost:8000 ..."
-	@uvicorn backend.demo.main:app --reload --port 8000
+	@echo "Starting backend on http://localhost:8000 ..."
+	@$(VENV)/bin/python -m uvicorn backend.app_sqlite:app --reload --port 8000
+
+frontend:
+	@echo "Starting frontend on http://localhost:3000 ..."
+	@cd frontend && npm run dev
 
 stop:
-	@pkill -f "uvicorn backend.demo.main" 2>/dev/null || true
-	@echo "Server stopped."
+	@echo "Stopping backend and frontend..."
+	@pkill -f "uvicorn backend.app_sqlite:app" 2>/dev/null || true
+	@pkill -f "next dev" 2>/dev/null || true
+	@echo "Server processes stopped."
 
 # ── Benchmark: individual models ──────────────────────────────────────────────
 

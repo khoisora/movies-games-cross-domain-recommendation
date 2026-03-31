@@ -1,7 +1,10 @@
 """NCF / NeuMF (RecBole) — single-domain benchmark."""
 from __future__ import annotations
+import logging
 import sys, time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _bench_dir = str(Path(__file__).resolve().parent.parent)
 _root = str(Path(__file__).resolve().parent.parent.parent.parent)
@@ -10,8 +13,9 @@ for p in (_bench_dir, _root):
         sys.path.insert(0, p)
 
 from benchmark_common import (
-    load_and_split, evaluate_model,
-    save_embedding_artifacts, save_result, save_mappings_simple, setup_logging,
+    load_cross_domain_split, verify_no_leakage, evaluate_cross_domain,
+    save_embedding_artifacts, save_result, save_mappings, setup_logging,
+    monitor_training_progress,
 )
 from ml.models.ncf import NCF
 
@@ -20,19 +24,37 @@ ALGO = "NCF"
 
 def main() -> None:
     setup_logging()
-    # Single-domain: load game data only
-    train_df, val_df, test_df, user_to_idx, item_to_idx, idx_to_item, device = \
-        load_and_split(domain="game")
+    # Use cross-domain split for fair comparison (evaluated on game items only)
+    data = load_cross_domain_split()
+    verify_no_leakage(data)
+    save_mappings(data)
+    
+    # For single-domain model, only use game training data
+    train_df = data.game_train
+    user_to_idx = data.user_to_idx
+    item_to_idx = data.item_to_idx
     num_users, num_items = len(user_to_idx), len(item_to_idx)
-    save_mappings_simple(user_to_idx, item_to_idx, idx_to_item)
+    device = "cpu"  # Use CPU for consistency
 
     t0 = time.time()
+    logger.info(f"Starting {ALGO} training for 50 epochs...")
+    
+    # Start progress monitoring in background
+    import threading
+    def progress_monitor():
+        while True:
+            monitor_training_progress(t0, ALGO, total_epochs=50)
+            time.sleep(20)  # Log every 20 seconds
+            
+    monitor_thread = threading.Thread(target=progress_monitor, daemon=True)
+    monitor_thread.start()
+    
     ncf = NCF(num_users, num_items, embedding_dim=64, device=device)
     ncf.fit(train_df, user_to_idx, item_to_idx,
             epochs=50, lr=0.001, reg_lambda=0.001, batch_size=4096)
     train_time = time.time() - t0
 
-    metrics = evaluate_model(ALGO, lambda uid: ncf.predict(uid), test_df, train_df, user_to_idx, item_to_idx)
+    metrics = evaluate_cross_domain(ALGO, lambda uid: ncf.predict(uid), data)
 
     save_embedding_artifacts("ncf", ncf.get_user_embeddings(), ncf.get_item_embeddings())
     save_result(ALGO, metrics, train_time)

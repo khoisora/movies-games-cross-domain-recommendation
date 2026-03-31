@@ -11,7 +11,8 @@ for p in (_bench_dir, _root):
 
 from benchmark_common import (
     load_cross_domain_split, verify_no_leakage, evaluate_cross_domain,
-    save_embedding_artifacts, save_result, setup_logging,
+    save_embedding_artifacts, save_result, save_mappings, setup_logging,
+    monitor_training_progress,
 )
 from ml.models.deepapf import DeepAPF
 
@@ -22,13 +23,25 @@ def main() -> None:
     setup_logging()
     data = load_cross_domain_split()
     verify_no_leakage(data)
+    save_mappings(data)
 
     t0 = time.time()
+    logger.info(f"Starting {ALGO} training for 50 epochs...")
+    
+    # Start progress monitoring in background
+    import threading
+    def progress_monitor():
+        while True:
+            monitor_training_progress(t0, ALGO, total_epochs=50)
+            time.sleep(30)  # Log every 30 seconds
+            
+    monitor_thread = threading.Thread(target=progress_monitor, daemon=True)
+    monitor_thread.start()
+    
     deepapf = DeepAPF(data.num_users, data.num_items, embedding_dim=64, device=data.device)
     # Cross-domain: train on game_train + movie_all
-    # reg_lambda=0.0 for BCELoss-based CDR models (internal regularization)
     deepapf.fit(data.cross_train, data.user_to_idx, data.item_to_idx,
-                epochs=15, lr=0.001, reg_lambda=0.0, batch_size=8192)
+                epochs=50, lr=0.0005, reg_lambda=0.0, batch_size=4096)
     train_time = time.time() - t0
 
     metrics = evaluate_cross_domain(ALGO, lambda uid: deepapf.predict(uid), data)

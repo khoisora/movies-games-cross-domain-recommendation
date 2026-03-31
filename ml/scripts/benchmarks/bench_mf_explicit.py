@@ -1,7 +1,10 @@
 """MF Explicit (Surprise SVD) — single-domain benchmark."""
 from __future__ import annotations
+import logging
 import sys, time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _bench_dir = str(Path(__file__).resolve().parent.parent)
 _root = str(Path(__file__).resolve().parent.parent.parent.parent)
@@ -12,6 +15,7 @@ for p in (_bench_dir, _root):
 from benchmark_common import (
     load_and_split, evaluate_model,
     save_embedding_artifacts, save_result, save_mappings_simple, setup_logging,
+    monitor_training_progress,
 )
 from ml.models.matrix_factorization import MatrixFactorizationExplicit
 
@@ -27,6 +31,18 @@ def main() -> None:
     save_mappings_simple(user_to_idx, item_to_idx, idx_to_item)
 
     t0 = time.time()
+    logger.info(f"Starting {ALGO} training for 100 epochs...")
+    
+    # Start progress monitoring in background
+    import threading
+    def progress_monitor():
+        while True:
+            monitor_training_progress(t0, ALGO, total_epochs=100)
+            time.sleep(10)  # Log every 10 seconds
+            
+    monitor_thread = threading.Thread(target=progress_monitor, daemon=True)
+    monitor_thread.start()
+    
     mf = MatrixFactorizationExplicit(num_users, num_items, embedding_dim=128, device=device)
     mf.fit(train_df, user_to_idx, item_to_idx,
            epochs=100, lr=0.01, reg_lambda=0.005, batch_size=4096)

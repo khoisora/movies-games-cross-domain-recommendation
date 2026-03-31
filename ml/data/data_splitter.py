@@ -7,11 +7,50 @@ random splits as fallback.
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+
+def _per_user_split(
+    ratings: pd.DataFrame,
+    user_col: str,
+    timestamp_col: str,
+    split_fn,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Sort each user's ratings by time and apply split_fn(group) → (train, val, test).
+
+    split_fn should return (train_df, val_df | None, test_df | None).
+    Rows without timestamps are treated as oldest.
+    """
+    df = ratings.copy()
+    df["_sort_key"] = (
+        df[timestamp_col].fillna(pd.Timestamp.min)
+        if not df[timestamp_col].isna().all()
+        else range(len(df))
+    )
+    df = df.sort_values([user_col, "_sort_key"])
+
+    train_rows, val_rows, test_rows = [], [], []
+    for _, group in df.groupby(user_col):
+        t, v, te = split_fn(group)
+        train_rows.append(t)
+        if v is not None:
+            val_rows.append(v)
+        if te is not None:
+            test_rows.append(te)
+
+    out_cols = [c for c in df.columns if c != "_sort_key"]
+
+    def _concat(rows):
+        return (
+            pd.concat(rows, ignore_index=True).drop(columns=["_sort_key"])
+            if rows
+            else pd.DataFrame(columns=out_cols)
+        )
+
+    return _concat(train_rows), _concat(val_rows), _concat(test_rows)
 
 
 def temporal_split(
@@ -32,8 +71,6 @@ def temporal_split(
         (train_df, val_df, test_df)
     """
     df = ratings.copy()
-
-    # Sort by timestamp; rows without timestamps go to training
     has_ts = df[timestamp_col].notna()
     df_with_ts = df[has_ts].sort_values(timestamp_col)
     df_no_ts = df[~has_ts]
@@ -43,12 +80,9 @@ def temporal_split(
     n_val = int(n * val_ratio)
     n_train_ts = n - n_val - n_test
 
-    train_ts = df_with_ts.iloc[:n_train_ts]
     val = df_with_ts.iloc[n_train_ts : n_train_ts + n_val]
     test = df_with_ts.iloc[n_train_ts + n_val :]
-
-    # Combine no-timestamp rows with training set
-    train = pd.concat([df_no_ts, train_ts], ignore_index=True)
+    train = pd.concat([df_no_ts, df_with_ts.iloc[:n_train_ts]], ignore_index=True)
 
     logger.info(
         "Temporal split: train=%d, val=%d, test=%d", len(train), len(val), len(test)
@@ -107,45 +141,15 @@ def leave_last_out_split(
     Returns:
         (train_df, val_df, test_df)
     """
-    df = ratings.copy()
-
-    # For users without timestamps, use row order
-    if df[timestamp_col].isna().all():
-        df["_sort_key"] = range(len(df))
-    else:
-        df["_sort_key"] = df[timestamp_col].fillna(pd.Timestamp.min)
-
-    df = df.sort_values([user_col, "_sort_key"])
-
-    test_rows = []
-    val_rows = []
-    train_rows = []
-
-    for _, group in df.groupby(user_col):
+    def _split(group):
         n = len(group)
-        if n <= 2:  # Need at least 2 ratings for val+test
-            # Not enough ratings; all go to train
-            train_rows.append(group)
-            continue
-        train_rows.append(group.iloc[: n - 2])  # All except last 2
-        val_rows.append(group.iloc[n - 2 : n - 1])  # Second-to-last
-        test_rows.append(group.iloc[n - 1 :])  # Last
+        if n <= 2:
+            return group, None, None
+        return group.iloc[:n - 2], group.iloc[n - 2:n - 1], group.iloc[n - 1:]
 
-    train = pd.concat(train_rows, ignore_index=True).drop(columns=["_sort_key"])
-    val = (
-        pd.concat(val_rows, ignore_index=True).drop(columns=["_sort_key"])
-        if val_rows
-        else pd.DataFrame(columns=df.columns).drop(columns=["_sort_key"])
-    )
-    test = (
-        pd.concat(test_rows, ignore_index=True).drop(columns=["_sort_key"])
-        if test_rows
-        else pd.DataFrame(columns=df.columns).drop(columns=["_sort_key"])
-    )
-
+    train, val, test = _per_user_split(ratings, user_col, timestamp_col, _split)
     logger.info(
-        "Leave-last-out split: train=%d, val=%d, test=%d",
-        len(train), len(val), len(test),
+        "Leave-last-out split: train=%d, val=%d, test=%d", len(train), len(val), len(test)
     )
     return train, val, test
 
@@ -174,53 +178,23 @@ def per_user_temporal_split(
     Returns:
         (train_df, val_df, test_df)
     """
-    df = ratings.copy()
-
-    # For users without timestamps, use row order
-    if df[timestamp_col].isna().all():
-        df["_sort_key"] = range(len(df))
-    else:
-        df["_sort_key"] = df[timestamp_col].fillna(pd.Timestamp.min)
-
-    df = df.sort_values([user_col, "_sort_key"])
-
-    train_rows = []
-    val_rows = []
-    test_rows = []
-
-    for _, group in df.groupby(user_col):
+    def _split(group):
         n = len(group)
         if n < 5:
-            # Too few ratings to split meaningfully; all go to train
-            train_rows.append(group)
-            continue
-
+            return group, None, None
         n_test = max(1, int(n * test_ratio))
         n_val = max(1, int(n * val_ratio))
         n_train = n - n_val - n_test
-
         if n_train < 1:
-            # Ensure at least 1 training sample
             n_train = 1
             n_val = max(1, (n - 1) // 2)
-            n_test = n - 1 - n_val
+        return (
+            group.iloc[:n_train],
+            group.iloc[n_train:n_train + n_val],
+            group.iloc[n_train + n_val:],
+        )
 
-        train_rows.append(group.iloc[:n_train])
-        val_rows.append(group.iloc[n_train : n_train + n_val])
-        test_rows.append(group.iloc[n_train + n_val :])
-
-    train = pd.concat(train_rows, ignore_index=True).drop(columns=["_sort_key"])
-    val = (
-        pd.concat(val_rows, ignore_index=True).drop(columns=["_sort_key"])
-        if val_rows
-        else pd.DataFrame(columns=df.columns).drop(columns=["_sort_key"])
-    )
-    test = (
-        pd.concat(test_rows, ignore_index=True).drop(columns=["_sort_key"])
-        if test_rows
-        else pd.DataFrame(columns=df.columns).drop(columns=["_sort_key"])
-    )
-
+    train, val, test = _per_user_split(ratings, user_col, timestamp_col, _split)
     logger.info(
         "Per-user temporal split (test=%.0f%%, val=%.0f%%): train=%d, val=%d, test=%d",
         test_ratio * 100, val_ratio * 100, len(train), len(val), len(test),

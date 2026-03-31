@@ -9,7 +9,7 @@ recbole-cdr source lives at ml/models/recbole_cdr/ (tracked in git).
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import torch
@@ -40,19 +40,24 @@ class BiTGCFWrapper:
             epochs: int = 50, lr: float = 0.001, reg_lambda: float = 1e-3,
             batch_size: int = 4096, positive_threshold: float = 3.5,
             source_domain: str = "movie", target_domain: str = "game",
+            model_hyperparams: Optional[dict[str, Any]] = None,
             ) -> dict[str, float]:
         import time
         t0 = time.time()
+        extra: dict[str, Any] = {
+            "embedding_size": self.embedding_dim,
+            "n_layers": 3,
+            "reg_weight": reg_lambda,
+            "lambda_source": 0.7,
+            "lambda_target": 0.7,
+            "drop_rate": 0.05,
+            "connect_way": "mean",
+        }
+        if model_hyperparams:
+            extra.update(model_hyperparams)
         self._model, self._rb_users, self._rb_items = fit_cdr(
             "BiTGCF",
-            {
-                "embedding_size": self.embedding_dim,
-                "n_layers": 2,
-                "reg_weight": reg_lambda,
-                "lambda_source": 0.8, "lambda_target": 0.8,
-                "drop_rate": 0.1,
-                "connect_way": "mean",
-            },
+            extra,
             ratings, user_to_idx, item_to_idx,
             epochs, lr, reg_lambda, batch_size, positive_threshold,
             source_domain=source_domain, target_domain=target_domain,

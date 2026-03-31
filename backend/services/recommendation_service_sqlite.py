@@ -11,342 +11,201 @@ from backend.db.database import db_service
 
 logger = logging.getLogger(__name__)
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_DEFAULT_ARTIFACTS_DIR = _PROJECT_ROOT / "artifacts" / "demo"
+
+
 class RecommendationService:
     """Service for generating recommendations using trained models and SQLite."""
-    
-    def __init__(self, artifacts_dir: str = "../artifacts/demo"):
+
+    # Cross-domain models use movie+game unified index space
+    _CROSS_DOMAIN_MODELS = {"cmf", "deepapf", "bi_tgcf"}
+
+    def __init__(self, artifacts_dir: str | Path = _DEFAULT_ARTIFACTS_DIR):
         self.artifacts_dir = Path(artifacts_dir)
-        self.user_to_idx = None
-        self.idx_to_item = None
-        self.item_to_idx = None
-        self.embeddings = {}
+        # Single-domain mappings (games only)
+        self.user_to_idx: dict = {}
+        self.idx_to_user: dict = {}
+        self.idx_to_item: dict = {}
+        self.item_to_idx: dict = {}
+        # Cross-domain mappings (movies + games)
+        self.cd_user_to_idx: dict = {}
+        self.cd_idx_to_user: dict = {}
+        self.cd_idx_to_item: dict = {}
+        self.cd_item_to_idx: dict = {}
+        self.embeddings: dict = {}
         self._load_mappings()
         self._load_embeddings()
-    
+
     def _load_mappings(self):
-        """Load user and item mappings."""
+        """Load user and item mappings from individual files or combined mappings.json."""
+        import json
         try:
-            # Load mappings from demo artifacts
-            mappings_file = self.artifacts_dir / "mappings.json"
-            if mappings_file.exists():
-                import json
-                with open(mappings_file, 'r') as f:
-                    mappings = json.load(f)
-                    self.user_to_idx = mappings.get('user_to_idx', {})
-                    self.idx_to_item = {int(k): v for k, v in mappings.get('idx_to_item', {}).items()}
+            # Load single-domain mappings
+            u_file = self.artifacts_dir / "user_to_idx.json"
+            i_file = self.artifacts_dir / "idx_to_item.json"
+            it_file = self.artifacts_dir / "item_to_idx.json"
+
+            if u_file.exists() and i_file.exists():
+                with open(u_file) as f:
+                    self.user_to_idx = json.load(f)
+                with open(i_file) as f:
+                    self.idx_to_item = {int(k): v for k, v in json.load(f).items()}
+                self.idx_to_user = {v: k for k, v in self.user_to_idx.items()}
+                if it_file.exists():
+                    with open(it_file) as f:
+                        self.item_to_idx = json.load(f)
+                else:
                     self.item_to_idx = {v: k for k, v in self.idx_to_item.items()}
-                    logger.info(f"Loaded mappings: {len(self.user_to_idx)} users, {len(self.idx_to_item)} items")
-            else:
-                logger.warning("Mappings file not found, using database fallback")
+                logger.info("Loaded single-domain mappings: %d users, %d items", len(self.user_to_idx), len(self.idx_to_item))
+
+            # Load cross-domain mappings (for CMF, Bi-TGCF, DeepAPF)
+            cd_u_file = self.artifacts_dir / "cross_domain_user_to_idx.json"
+            cd_i_file = self.artifacts_dir / "cross_domain_idx_to_item.json"
+            cd_it_file = self.artifacts_dir / "cross_domain_item_to_idx.json"
+
+            if cd_u_file.exists() and cd_i_file.exists():
+                with open(cd_u_file) as f:
+                    self.cd_user_to_idx = json.load(f)
+                with open(cd_i_file) as f:
+                    self.cd_idx_to_item = {int(k): v for k, v in json.load(f).items()}
+                self.cd_idx_to_user = {v: k for k, v in self.cd_user_to_idx.items()}
+                if cd_it_file.exists():
+                    with open(cd_it_file) as f:
+                        self.cd_item_to_idx = json.load(f)
+                else:
+                    self.cd_item_to_idx = {v: k for k, v in self.cd_idx_to_item.items()}
+                logger.info("Loaded cross-domain mappings: %d users, %d items", len(self.cd_user_to_idx), len(self.cd_idx_to_item))
+
+            if not self.user_to_idx and not self.cd_user_to_idx:
+                logger.warning("No mapping files found in %s, falling back to DB", self.artifacts_dir)
                 self._create_mappings_from_db()
         except Exception as e:
-            logger.error(f"Failed to load mappings: {e}")
+            logger.error("Failed to load mappings: %s", e)
             self._create_mappings_from_db()
     
     def _create_mappings_from_db(self):
         """Create mappings from database as fallback."""
-        users = db_service.get_users(limit=10000)  # Limit for performance
+        users = db_service.get_users(limit=10000)
         items = db_service.get_items(limit=10000)
-        
-        self.user_to_idx = {user['external_id']: idx for idx, user in enumerate(users)}
-        self.idx_to_item = {idx: item['external_id'] for idx, item in enumerate(items)}
-        self.item_to_idx = {item['external_id']: idx for idx, item in enumerate(items)}
-        
-        logger.info(f"Created DB mappings: {len(self.user_to_idx)} users, {len(self.idx_to_item)} items")
+        self.user_to_idx = {u["external_id"]: idx for idx, u in enumerate(users)}
+        self.idx_to_user = {idx: u["external_id"] for idx, u in enumerate(users)}
+        self.idx_to_item = {idx: it["external_id"] for idx, it in enumerate(items)}
+        self.item_to_idx = {it["external_id"]: idx for idx, it in enumerate(items)}
+        logger.info("Created DB mappings: %d users, %d items", len(self.user_to_idx), len(self.idx_to_item))
     
     def _load_embeddings(self):
-        """Load trained model embeddings."""
-        models = ['mf', 'ncf', 'lightgcn', 'cmf', 'emcdr']
-        
-        for model in models:
+        """Load trained model embeddings from artifact files."""
+        # Map algorithm key → file prefix (some names differ from training output)
+        model_files = {
+            "mf":       "mf",
+            "ncf":      "ncf",
+            "lightgcn": "lightgcn",
+            "cmf":      "cmf",
+            "deepapf":  "deepapf",
+            "bi_tgcf":  "bi_tgcf",
+            "deepfm":   "deepfm",
+        }
+        for key, prefix in model_files.items():
             try:
-                user_emb_file = self.artifacts_dir / f"{model}_user.npy"
-                item_emb_file = self.artifacts_dir / f"{model}_item.npy"
-                
-                if user_emb_file.exists() and item_emb_file.exists():
-                    user_embeddings = np.load(user_emb_file)
-                    item_embeddings = np.load(item_emb_file)
-                    
-                    self.embeddings[model] = {
-                        'user': user_embeddings,
-                        'item': item_embeddings
-                    }
-                    logger.info(f"Loaded {model} embeddings: users={user_embeddings.shape[0]}, items={item_embeddings.shape[0]}")
+                u_file = self.artifacts_dir / f"{prefix}_user.npy"
+                i_file = self.artifacts_dir / f"{prefix}_item.npy"
+                if u_file.exists() and i_file.exists():
+                    u = np.load(u_file)
+                    it = np.load(i_file)
+                    self.embeddings[key] = {"user": u, "item": it}
+                    logger.info("Loaded %s embeddings: users=%d, items=%d", key, u.shape[0], it.shape[0])
                 else:
-                    logger.warning(f"Embeddings not found for {model}")
+                    logger.warning("Embeddings not found for %s (%s_*.npy)", key, prefix)
             except Exception as e:
-                logger.error(f"Failed to load {model} embeddings: {e}")
+                logger.error("Failed to load %s embeddings: %s", key, e)
     
-    def get_recommendations(self, user_id: str, algorithm: str = 'mf', limit: int = 20) -> List[Dict[str, Any]]:
-        """Get recommendations for a user using specified algorithm."""
+    # Aliases so the frontend can use legacy names
+    _ALGO_ALIASES = {"emcdr": "deepapf", "mf_als": "mf", "mf_bpr": "mf"}
+
+    def get_recommendations(self, user_id: str, algorithm: str = "mf", limit: int = 20) -> List[Dict[str, Any]]:
+        """Get recommendations for a user using the specified algorithm."""
         try:
-            # Check if user exists in mappings
-            if user_id not in self.user_to_idx:
-                logger.warning(f"User {user_id} not found in mappings")
+            algorithm = self._ALGO_ALIASES.get(algorithm, algorithm)
+            
+            # Select mappings based on model type
+            is_cross_domain = algorithm in self._CROSS_DOMAIN_MODELS
+            user_to_idx = self.cd_user_to_idx if is_cross_domain else self.user_to_idx
+            
+            if user_id not in user_to_idx:
+                logger.warning("User %s not found in %s mappings", user_id, "cross-domain" if is_cross_domain else "single-domain")
                 return self._get_popular_recommendations(algorithm, limit)
-            
-            user_idx = self.user_to_idx[user_id]
-            
-            # Get recommendations based on algorithm
-            if algorithm == 'mf' and 'mf' in self.embeddings:
-                return self._get_mf_recommendations(user_idx, limit)
-            elif algorithm == 'ncf' and 'ncf' in self.embeddings:
-                return self._get_ncf_recommendations(user_idx, limit)
-            elif algorithm == 'lightgcn' and 'lightgcn' in self.embeddings:
-                return self._get_lightgcn_recommendations(user_idx, limit)
-            elif algorithm == 'cmf' and 'cmf' in self.embeddings:
-                return self._get_cmf_recommendations(user_idx, limit)
-            elif algorithm == 'emcdr' and 'emcdr' in self.embeddings:
-                return self._get_emcdr_recommendations(user_idx, limit)
-            elif algorithm == 'hybrid':
+
+            user_idx = user_to_idx[user_id]
+
+            if algorithm == "hybrid":
                 return self._get_hybrid_recommendations(user_idx, limit)
-            else:
-                logger.warning(f"Algorithm {algorithm} not available, using popular recommendations")
-                return self._get_popular_recommendations(algorithm, limit)
-                
+            if algorithm in self.embeddings:
+                return self._get_embedding_recommendations(user_idx, algorithm, limit)
+
+            logger.warning("Algorithm %s not available, falling back to popular", algorithm)
+            return self._get_popular_recommendations(algorithm, limit)
+
         except Exception as e:
-            logger.error(f"Failed to get recommendations: {e}")
+            logger.error("Failed to get recommendations: %s", e)
             return self._get_popular_recommendations(algorithm, limit)
     
-    def _get_mf_recommendations(self, user_idx: int, limit: int) -> List[Dict[str, Any]]:
-        """Get Matrix Factorization recommendations."""
-        user_emb = self.embeddings['mf']['user'][user_idx]
-        item_emb = self.embeddings['mf']['item']
-        
-        # Compute scores
+    def _get_embedding_recommendations(self, user_idx: int, algorithm: str, limit: int) -> List[Dict[str, Any]]:
+        """Get recommendations for any algorithm using dot-product scoring on embeddings."""
+        user_emb = self.embeddings[algorithm]["user"][user_idx]
+        item_emb = self.embeddings[algorithm]["item"]
         scores = np.dot(item_emb, user_emb)
-        
-        # Get user's rated items to exclude them
-        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
-        rated_items = {r['item_id'] for r in user_ratings}
-        
-        # Get top recommendations
-        top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
-        
+
+        # Use correct mappings based on model type
+        is_cross_domain = algorithm in self._CROSS_DOMAIN_MODELS
+        idx_to_user = self.cd_idx_to_user if is_cross_domain else self.idx_to_user
+        idx_to_item = self.cd_idx_to_item if is_cross_domain else self.idx_to_item
+
+        user_id = idx_to_user.get(user_idx, "")
+        rated_items = {r["item_id"] for r in db_service.get_user_ratings(user_id, limit=1000)} if user_id else set()
+
+        top_indices = np.argsort(scores)[::-1][: limit + len(rated_items) + 50]
         recommendations = []
         for idx in top_indices:
             if len(recommendations) >= limit:
                 break
-                
-            item_id = self.idx_to_item.get(idx)
-            if item_id and item_id not in rated_items:
-                item = db_service.get_item(item_id)
-                if item:
-                    recommendations.append({
-                        'item_id': item_id,
-                        'title': item['title'],
-                        'description': item['description'],
-                        'domain': item['domain'],
-                        'image_url': item['image_url'],
-                        'score': float(scores[idx]),
-                        'algorithm': 'mf'
-                    })
-        
-        return recommendations
-    
-    def _get_ncf_recommendations(self, user_idx: int, limit: int) -> List[Dict[str, Any]]:
-        """Get NCF recommendations (similar to MF but using NCF embeddings)."""
-        user_emb = self.embeddings['ncf']['user'][user_idx]
-        item_emb = self.embeddings['ncf']['item']
-        
-        # Compute scores (simplified - in real NCF would use neural network)
-        scores = np.dot(item_emb, user_emb)
-        
-        # Get user's rated items to exclude them
-        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
-        rated_items = {r['item_id'] for r in user_ratings}
-        
-        # Get top recommendations
-        top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
-        
-        recommendations = []
-        for idx in top_indices:
-            if len(recommendations) >= limit:
-                break
-                
-            item_id = self.idx_to_item.get(idx)
-            if item_id and item_id not in rated_items:
-                item = db_service.get_item(item_id)
-                if item:
-                    recommendations.append({
-                        'item_id': item_id,
-                        'title': item['title'],
-                        'description': item['description'],
-                        'domain': item['domain'],
-                        'image_url': item['image_url'],
-                        'score': float(scores[idx]),
-                        'algorithm': 'ncf'
-                    })
-        
-        return recommendations
-    
-    def _get_lightgcn_recommendations(self, user_idx: int, limit: int) -> List[Dict[str, Any]]:
-        """Get LightGCN recommendations."""
-        user_emb = self.embeddings['lightgcn']['user'][user_idx]
-        item_emb = self.embeddings['lightgcn']['item']
-        
-        # Compute scores
-        scores = np.dot(item_emb, user_emb)
-        
-        # Get user's rated items to exclude them
-        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
-        rated_items = {r['item_id'] for r in user_ratings}
-        
-        # Get top recommendations
-        top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
-        
-        recommendations = []
-        for idx in top_indices:
-            if len(recommendations) >= limit:
-                break
-                
-            item_id = self.idx_to_item.get(idx)
-            if item_id and item_id not in rated_items:
-                item = db_service.get_item(item_id)
-                if item:
-                    recommendations.append({
-                        'item_id': item_id,
-                        'title': item['title'],
-                        'description': item['description'],
-                        'domain': item['domain'],
-                        'image_url': item['image_url'],
-                        'score': float(scores[idx]),
-                        'algorithm': 'lightgcn'
-                    })
-        
-        return recommendations
-    
-    def _get_cmf_recommendations(self, user_idx: int, limit: int) -> List[Dict[str, Any]]:
-        """Get Collective Matrix Factorization recommendations."""
-        user_emb = self.embeddings['cmf']['user'][user_idx]
-        item_emb = self.embeddings['cmf']['item']
-        
-        # Compute scores
-        scores = np.dot(item_emb, user_emb)
-        
-        # Get user's rated items to exclude them
-        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
-        rated_items = {r['item_id'] for r in user_ratings}
-        
-        # Get top recommendations
-        top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
-        
-        recommendations = []
-        for idx in top_indices:
-            if len(recommendations) >= limit:
-                break
-                
-            item_id = self.idx_to_item.get(idx)
-            if item_id and item_id not in rated_items:
-                item = db_service.get_item(item_id)
-                if item:
-                    recommendations.append({
-                        'item_id': item_id,
-                        'title': item['title'],
-                        'description': item['description'],
-                        'domain': item['domain'],
-                        'image_url': item['image_url'],
-                        'score': float(scores[idx]),
-                        'algorithm': 'cmf'
-                    })
-        
-        return recommendations
-    
-    def _get_emcdr_recommendations(self, user_idx: int, limit: int) -> List[Dict[str, Any]]:
-        """Get EMCDR recommendations."""
-        user_emb = self.embeddings['emcdr']['user'][user_idx]
-        item_emb = self.embeddings['emcdr']['item']
-        
-        # Compute scores
-        scores = np.dot(item_emb, user_emb)
-        
-        # Get user's rated items to exclude them
-        user_id = list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)]
-        user_ratings = db_service.get_user_ratings(user_id, limit=1000)
-        rated_items = {r['item_id'] for r in user_ratings}
-        
-        # Get top recommendations
-        top_indices = np.argsort(scores)[::-1][:limit + len(rated_items)]
-        
-        recommendations = []
-        for idx in top_indices:
-            if len(recommendations) >= limit:
-                break
-                
-            item_id = self.idx_to_item.get(idx)
-            if item_id and item_id not in rated_items:
-                item = db_service.get_item(item_id)
-                if item:
-                    recommendations.append({
-                        'item_id': item_id,
-                        'title': item['title'],
-                        'description': item['description'],
-                        'domain': item['domain'],
-                        'image_url': item['image_url'],
-                        'score': float(scores[idx]),
-                        'algorithm': 'emcdr'
-                    })
-        
-        return recommendations
-    
-    def _get_hybrid_recommendations(self, user_idx: int, limit: int) -> List[Dict[str, Any]]:
-        """Get hybrid recommendations combining multiple algorithms."""
-        all_recommendations = {}
-        
-        # Get recommendations from multiple algorithms
-        algorithms = ['mf', 'lightgcn', 'cmf']
-        weights = {'mf': 0.4, 'lightgcn': 0.4, 'cmf': 0.2}
-        
-        for algo in algorithms:
-            if algo in self.embeddings:
-                try:
-                    recs = self.get_recommendations(
-                        list(self.user_to_idx.keys())[list(self.user_to_idx.values()).index(user_idx)],
-                        algo,
-                        limit * 2  # Get more to have better combination
-                    )
-                    
-                    for rec in recs:
-                        item_id = rec['item_id']
-                        if item_id not in all_recommendations:
-                            all_recommendations[item_id] = {
-                                'item_id': item_id,
-                                'title': rec['title'],
-                                'description': rec['description'],
-                                'domain': rec['domain'],
-                                'image_url': rec['image_url'],
-                                'scores': {}
-                            }
-                        all_recommendations[item_id]['scores'][algo] = rec['score']
-                        
-                except Exception as e:
-                    logger.error(f"Failed to get {algo} recommendations for hybrid: {e}")
-        
-        # Combine scores
-        final_recommendations = []
-        for item_id, rec_data in all_recommendations.items():
-            combined_score = 0
-            total_weight = 0
-            
-            for algo, score in rec_data['scores'].items():
-                if algo in weights:
-                    combined_score += score * weights[algo]
-                    total_weight += weights[algo]
-            
-            if total_weight > 0:
-                final_recommendations.append({
-                    **rec_data,
-                    'score': combined_score / total_weight,
-                    'algorithm': 'hybrid'
+            item_id = idx_to_item.get(int(idx))
+            if not item_id or item_id in rated_items:
+                continue
+            item = db_service.get_item(item_id)
+            if item:
+                recommendations.append({
+                    "item_id": item_id,
+                    "title": item["title"],
+                    "description": item["description"],
+                    "domain": item["domain"],
+                    "image_url": item["image_url"],
+                    "score": float(scores[idx]),
+                    "algorithm": algorithm,
                 })
-        
-        # Sort by combined score and return top recommendations
-        final_recommendations.sort(key=lambda x: x['score'], reverse=True)
-        return final_recommendations[:limit]
+        return recommendations
+
+    def _get_hybrid_recommendations(self, user_idx: int, limit: int) -> List[Dict[str, Any]]:
+        """Get hybrid recommendations by combining MF, LightGCN, and CMF scores."""
+        weights = {"mf": 0.4, "lightgcn": 0.4, "cmf": 0.2}
+        user_id = self.idx_to_user.get(user_idx, "")
+        merged: dict = {}
+
+        for algo, w in weights.items():
+            if algo not in self.embeddings:
+                continue
+            try:
+                recs = self._get_embedding_recommendations(user_idx, algo, limit * 2)
+                for rec in recs:
+                    iid = rec["item_id"]
+                    if iid not in merged:
+                        merged[iid] = {**rec, "score": 0.0, "algorithm": "hybrid"}
+                    merged[iid]["score"] += rec["score"] * w
+            except Exception as e:
+                logger.error("Hybrid sub-algo %s failed: %s", algo, e)
+
+        result = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
+        return result[:limit]
     
     def _get_popular_recommendations(self, algorithm: str, limit: int) -> List[Dict[str, Any]]:
         """Get popular items as fallback recommendations."""

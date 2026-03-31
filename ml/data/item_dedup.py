@@ -12,55 +12,28 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Optional
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-# ── Universal patterns to strip ───────────────────────────────────────────────
-
 _BRACKET_CONTENT = re.compile(r"\s*\[[^\]]*\]", re.IGNORECASE)
 _PAREN_CONTENT = re.compile(r"\s*\([^)]*\)", re.IGNORECASE)
 
-# ── Year patterns (keep for explicit year removal) ───────────────────────────────
 
-_YEAR_BRACKET = re.compile(r"\s*\[\d{4}\]")
-_YEAR_PAREN = re.compile(r"\s*\(\d{4}\)")
-
-
-def normalise_title(title: str, domain: str) -> str:
+def normalise_title(title: str) -> str:
     """Strip format / platform suffixes to get the canonical title."""
-    t = title.strip()
-
-    # Apply universal patterns to both domains
-    t = _BRACKET_CONTENT.sub("", t)
+    t = _BRACKET_CONTENT.sub("", title.strip())
     t = _PAREN_CONTENT.sub("", t)
-    
-    # Apply year patterns (redundant but explicit)
-    t = _YEAR_BRACKET.sub("", t)
-    t = _YEAR_PAREN.sub("", t)
-
-    # General cleanup
-    t = re.sub(r"\s+", " ", t).strip()
-    t = t.rstrip(" -–:")
-
-    # Normalise punctuation for fuzzy matching:
-    # "Part 2" vs ", Part 2" vs " - Part 2"
     t = re.sub(r"\s*[,;]\s*", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
-
-    # if title != t:
-        # log the normalization change
-        # print(f"'{title}' → '{t}'")
-    
-    return t
+    return t.rstrip(" -–:")
 
 
 def _pick_canonical(group: list[dict]) -> dict:
     """Pick the best representative from a group of duplicate items.
 
-    Prefers: most ratings → longest description → first alphabetically.
+    Prefers: most ratings → longest description → longest categories.
     """
     return max(
         group,
@@ -87,20 +60,16 @@ def build_dedup_mapping(
         - deduped_items_df: items_df with duplicates removed, keeping only
           the canonical representative per group.
     """
-    # Normalise titles
     items_df = items_df.copy()
-    items_df["_norm_title"] = items_df.apply(
-        lambda r: normalise_title(str(r.get("title", "")), str(r.get("domain", ""))),
-        axis=1,
+    items_df["_norm_title"] = items_df["title"].apply(
+        lambda t: normalise_title(str(t))
     )
 
-    # Group by (normalised title, domain) and pick canonical representatives
     ext_id_remap: dict[str, str] = {}
     canonical_ids: set[str] = set()
     merge_count = 0
 
-    grouped = items_df.groupby(["_norm_title", "domain"])
-    for (norm_title, domain), group_df in grouped:
+    for (norm_title, domain), group_df in items_df.groupby(["_norm_title", "domain"]):
         group = group_df.to_dict("records")
         canonical = _pick_canonical(group)
         canon_id = canonical["external_id"]
@@ -117,7 +86,6 @@ def build_dedup_mapping(
                 len(group) - 1, norm_title, canon_id, variants,
             )
 
-    # Build deduped items df — keep only canonical rows, use normalised title
     deduped_df = items_df[items_df["external_id"].isin(canonical_ids)].copy()
     deduped_df["title"] = deduped_df["_norm_title"]
     deduped_df.drop(columns=["_norm_title"], inplace=True)
@@ -142,10 +110,7 @@ def remap_ratings(
     df = ratings.copy()
     before = len(df)
 
-    # Remap item IDs
     df["item_id"] = df["item_id"].map(ext_id_remap).fillna(df["item_id"])
-
-    # Deduplicate: same user + same canonical item → keep highest rating
     df = df.sort_values("rating", ascending=False)
     df = df.drop_duplicates(subset=["user_id", "item_id"], keep="first")
     df = df.reset_index(drop=True)
@@ -173,7 +138,6 @@ def deduplicate_dataset(
     ext_id_remap, deduped_items = build_dedup_mapping(items_df)
     deduped_ratings = remap_ratings(ratings, ext_id_remap)
 
-    # Only keep ratings for items that survived dedup
     valid_items = set(deduped_items["external_id"])
     before = len(deduped_ratings)
     deduped_ratings = deduped_ratings[

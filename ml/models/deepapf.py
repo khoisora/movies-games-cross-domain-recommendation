@@ -42,7 +42,7 @@ class DeepAPF:
         t0 = time.time()
         self._model, self._rb_users, self._rb_items = fit_cdr(
             "DeepAPF",
-            {"embedding_size": self.embedding_dim, "beta": 0.5},
+            {"embedding_size": self.embedding_dim, "beta": 0.7},  # Higher beta = more target emphasis
             ratings, user_to_idx, item_to_idx,
             epochs, lr, reg_lambda, batch_size, positive_threshold,
             source_domain=source_domain, target_domain=target_domain,

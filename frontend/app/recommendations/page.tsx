@@ -54,6 +54,33 @@ export default function RecommendationsPage() {
     ]).finally(() => setLoading(false));
   }, [userId, fetchRecs, fetchUserById]);
 
+  // If a rating was submitted elsewhere (item page), refresh recommendations
+  // so MF-style models (no retrain) at least exclude the newly rated item.
+  useEffect(() => {
+    if (!userId) return;
+
+    const maybeRefresh = async () => {
+      try {
+        const raw = localStorage.getItem("crossrec_needs_refresh");
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as { userId?: number; ts?: number };
+        if (parsed?.userId !== userId) return;
+        localStorage.removeItem("crossrec_needs_refresh");
+        await Promise.all([fetchRecs(userId), fetchUserById(userId)]);
+      } catch {
+        // ignore
+      }
+    };
+
+    void maybeRefresh();
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "crossrec_needs_refresh") void maybeRefresh();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [userId, fetchRecs, fetchUserById]);
+
   const handleRefresh = async () => {
     setRefreshing(true);
     await Promise.all([

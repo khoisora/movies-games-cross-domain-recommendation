@@ -1,33 +1,39 @@
 {
-  "processing_date": "2026-03-30T09:02:46.483532",
+  "processing_date": "2026-03-31T22:47:22.263821",
   "min_user_ratings": 10,
   "min_item_ratings": 20,
   "max_reviews_per_domain": null,
-  "total_users": 136072,
-  "total_items": 32183,
-  "total_ratings": 2339449,
-  "density": 0.0005342177189644425,
-  "cross_domain_users": 47988,
-  "cross_domain_percentage": 35.26662355223705,
+  "total_users": 113707,
+  "total_items": 28632,
+  "total_ratings": 2061162,
+  "density": 0.0006331013510400929,
+  "cross_domain_users": 29074,
+  "cross_domain_percentage": 25.569226169013344,
   "domain_stats": {
     "users": {
-      "game": 60704,
-      "movie": 123356
+      "game": 32575,
+      "movie": 110206
     },
     "items": {
-      "game": 5926,
-      "movie": 26257
+      "game": 2808,
+      "movie": 25824
     },
     "ratings": {
-      "game": 393967,
-      "movie": 1945482
+      "game": 169481,
+      "movie": 1891681
     }
   },
   "split_stats": {
-    "movie_ratings": 1945482,
-    "game_ratings": 393967,
-    "cross_domain_ratings": 907223,
-    "cross_domain_users": 47988
+    "movie_ratings": 1891681,
+    "game_ratings": 169481,
+    "cross_domain_ratings": 598314,
+    "cross_domain_users": 29074
+  },
+  "source_mtimes": {
+    "movies_reviews": 1774767574.5479567,
+    "games_reviews": 1774767710.7480462,
+    "movies_meta": 1774767593.8928528,
+    "games_meta": 1774767719.1503747
   },
   "source_data": {
     "movies_reviews": "/Users/leovo/work/MoviesGamesRecommender/ml/data/amazon_2023/raw/movies_reviews_2023.jsonl.gz",

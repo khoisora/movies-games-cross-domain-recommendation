@@ -110,6 +110,7 @@ class DeepFM(BasePyTorchRecommender):
             user_to_idx: dict[str, int], item_to_idx: dict[str, int],
             epochs: int = 50, lr: float = 0.001, reg_lambda: float = 1e-4,
             batch_size: int = 4096, positive_threshold: float = 3.5,
+            neg_item_indices: Optional[np.ndarray] = None,
             ) -> dict[str, float]:
         start_time = time.time()
         device = torch.device(self.device)
@@ -131,12 +132,23 @@ class DeepFM(BasePyTorchRecommender):
         pos_set = set(zip(uids, iids))
 
         # Negative sampling (1:1 with ALL positive samples for balanced training)
+        # If neg_item_indices is provided, sample negatives ONLY from that pool
+        # (e.g., game items only for cross-domain evaluation fairness).
         num_pos = len(uids)
         neg_uids = uids.copy()  # Same users
-        neg_iids = np.random.randint(0, self.num_items, size=num_pos).tolist()
+        if neg_item_indices is not None:
+            pool = np.asarray(neg_item_indices, dtype=np.int64)
+            if pool.size == 0:
+                raise ValueError("neg_item_indices was provided but is empty")
+            neg_iids = np.random.choice(pool, size=num_pos, replace=True).astype(int).tolist()
+        else:
+            neg_iids = np.random.randint(0, self.num_items, size=num_pos).tolist()
         for idx in range(num_pos):
             while (neg_uids[idx], neg_iids[idx]) in pos_set:
-                neg_iids[idx] = np.random.randint(0, self.num_items)
+                if neg_item_indices is not None:
+                    neg_iids[idx] = int(np.random.choice(pool, size=1)[0])
+                else:
+                    neg_iids[idx] = np.random.randint(0, self.num_items)
         uids.extend(neg_uids)
         iids.extend(neg_iids)
         labels.extend([0.0] * num_pos)
