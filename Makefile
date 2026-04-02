@@ -1,36 +1,56 @@
 # Makefile for MoviesGamesRecommender
 
-.PHONY: help run stop backend frontend benchmark bench-all bench-parallel bench-aggregate clean setup \
-        bench-mf bench-cmf bench-ncf bench-lightgcn bench-two_tower bench-deepfm bench-deepapf plots
+PYTHON     ?= python
+BENCH_DIR  := ml/scripts/benchmarks
+LOG_DIR    := logs/benchmark
+VENV       ?= .venv
 
-PYTHON ?= python
-SCRIPTS := ml/scripts
-VENV ?= .venv
-ACTIVATE = source $(VENV)/bin/activate &&
+# ── helpers ───────────────────────────────────────────────────────────────────
 
-# Default target
+# Create log directory on demand
+$(LOG_DIR):
+	@mkdir -p $(LOG_DIR)
+
+.PHONY: help run stop backend frontend clean setup encode-sbert plots
+
+# ── Default target ────────────────────────────────────────────────────────────
 help:
 	@echo "MoviesGamesRecommender - Available commands:"
 	@echo ""
-	@echo "  make run             - Start the server (backend + frontend)"
-	@echo "  make stop            - Stop the server"
-	@echo "  make benchmark       - Train all 7 models IN PARALLEL, then aggregate results & plots"
-	@echo "  make bench-parallel  - Run all benchmarks in parallel with real-time status"
-	@echo "  make bench-all       - Train all 7 models in parallel (no aggregation)"
-	@echo "  make bench-aggregate - Aggregate results from finished model runs into plots"
-	@echo "  make bench-mf        - Train & benchmark MF only"
-	@echo "  make bench-cmf       - Train & benchmark CMF only"
-	@echo "  make bench-ncf       - Train & benchmark NCF only"
-	@echo "  make bench-lightgcn  - Train & benchmark LightGCN only"
-	@echo "  make bench-two_tower - Train & benchmark Two-Tower only"
-	@echo "  make bench-deepfm    - Train & benchmark DeepFM only"
-	@echo "  make bench-deepapf   - Train & benchmark DeepAPF only"
-	@echo "  make plots           - Generate visualization plots from benchmark results"
-	@echo "  make clean           - Clean build artifacts"
-	@echo "  make setup           - Install Python dependencies"
+	@echo "Server"
+	@echo "  make run                  Start backend + frontend"
+	@echo "  make stop                 Stop all server processes"
+	@echo ""
+	@echo "Single-domain benchmarks  (add -jN for N parallel jobs)"
+	@echo "  make bench-single-game    All single-domain models, target=game"
+	@echo "  make bench-single-movie   All single-domain models, target=movie"
+	@echo "  make bench-single         Both game and movie in parallel"
+	@echo ""
+	@echo "Cross-domain benchmarks   (add -jN for parallel)"
+	@echo "  make bench-cross          All cross-domain models (game target)"
+	@echo ""
+	@echo "Combined"
+	@echo "  make bench-all            Single (both domains) + cross, fully parallel"
+	@echo ""
+	@echo "Individual models"
+	@echo "  make bench-mf-bpr         DOMAIN=game|movie"
+	@echo "  make bench-mf-explicit    DOMAIN=game|movie"
+	@echo "  make bench-ncf            DOMAIN=game|movie"
+	@echo "  make bench-lightgcn       DOMAIN=game|movie"
+	@echo "  make bench-deepfm         DOMAIN=game|movie"
+	@echo "  make bench-sbert          DOMAIN=game|movie"
+	@echo "  make bench-bi-tgcf        (cross-domain only)"
+	@echo "  make bench-deepapf        (cross-domain only)"
+	@echo "  make bench-cmf            (cross-domain only)"
+	@echo ""
+	@echo "Utilities"
+	@echo "  make encode-sbert         Encode items only (no eval)"
+	@echo "  make plots                Regenerate result plots"
+	@echo "  make clean                Remove __pycache__ and result JSONs"
+	@echo "  make setup                Install Python dependencies"
 	@echo ""
 
-# ── Server (backend + frontend) ───────────────────────────────────────────────
+# ── Server ────────────────────────────────────────────────────────────────────
 
 run: backend frontend
 
@@ -48,68 +68,118 @@ stop:
 	@echo "Stopping backend and frontend..."
 	@pkill -f "uvicorn backend.app_sqlite:app" 2>/dev/null || true
 	@pkill -f "next dev" 2>/dev/null || true
-	@echo "Server processes stopped."
+	@echo "Done."
 
-# ── Benchmark: individual models ──────────────────────────────────────────────
+# ── Single-domain models ──────────────────────────────────────────────────────
+# Each target accepts an optional DOMAIN=game|movie override (default: game).
 
-bench-mf:
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/bench_mf.py
+DOMAIN ?= game
 
-bench-cmf:
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/bench_cmf.py
+.PHONY: bench-mf-bpr bench-mf-explicit bench-ncf bench-lightgcn bench-deepfm bench-sbert
 
-bench-ncf:
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/bench_ncf.py
+bench-mf-bpr: $(LOG_DIR)
+	@echo "[mf-bpr] domain=$(DOMAIN) — logs: $(LOG_DIR)/mf_bpr_$(DOMAIN).log"
+	@$(PYTHON) $(BENCH_DIR)/bench_mf_bpr.py --domain $(DOMAIN) \
+		2>&1 | tee $(LOG_DIR)/mf_bpr_$(DOMAIN).log
 
+bench-mf-explicit: $(LOG_DIR)
+	@echo "[mf-explicit] domain=$(DOMAIN) — logs: $(LOG_DIR)/mf_explicit_$(DOMAIN).log"
+	@$(PYTHON) $(BENCH_DIR)/bench_mf_explicit.py --domain $(DOMAIN) \
+		2>&1 | tee $(LOG_DIR)/mf_explicit_$(DOMAIN).log
 
-bench-lightgcn:
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/bench_lightgcn.py
+bench-ncf: $(LOG_DIR)
+	@echo "[ncf] domain=$(DOMAIN) — logs: $(LOG_DIR)/ncf_$(DOMAIN).log"
+	@$(PYTHON) $(BENCH_DIR)/bench_ncf.py --domain $(DOMAIN) \
+		2>&1 | tee $(LOG_DIR)/ncf_$(DOMAIN).log
 
-bench-two_tower:
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/bench_two_tower.py
+bench-lightgcn: $(LOG_DIR)
+	@echo "[lightgcn] domain=$(DOMAIN) — logs: $(LOG_DIR)/lightgcn_$(DOMAIN).log"
+	@$(PYTHON) $(BENCH_DIR)/bench_lightgcn.py --domain $(DOMAIN) \
+		2>&1 | tee $(LOG_DIR)/lightgcn_$(DOMAIN).log
 
-bench-deepfm:
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/bench_deepfm.py
+bench-deepfm: $(LOG_DIR)
+	@echo "[deepfm] domain=$(DOMAIN) — logs: $(LOG_DIR)/deepfm_$(DOMAIN).log"
+	@$(PYTHON) $(BENCH_DIR)/bench_deepfm.py --domain $(DOMAIN) \
+		2>&1 | tee $(LOG_DIR)/deepfm_$(DOMAIN).log
 
+bench-sbert: $(LOG_DIR)
+	@echo "[sbert] domain=$(DOMAIN) — logs: $(LOG_DIR)/sbert_$(DOMAIN).log"
+	@$(PYTHON) $(BENCH_DIR)/bench_sbert.py --domain $(DOMAIN) \
+		2>&1 | tee $(LOG_DIR)/sbert_$(DOMAIN).log
 
-bench-deepapf:
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/bench_deepapf.py
+# ── Single-domain: parallel group targets ────────────────────────────────────
+# Run with: make bench-single-game -j6   (6 models in parallel)
 
-# ── Benchmark: parallel runner with real-time status ─────────────────────────────
+.PHONY: bench-single-game bench-single-movie bench-single
 
-bench-parallel:
-	@echo "🚀 Starting parallel benchmarks with real-time status..."
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/run_parallel_benchmarks.py
+# game variants — each sub-target forces DOMAIN=game for that invocation
+bench-mf-bpr-game:      ; @$(MAKE) bench-mf-bpr      DOMAIN=game
+bench-mf-explicit-game: ; @$(MAKE) bench-mf-explicit  DOMAIN=game
+bench-ncf-game:         ; @$(MAKE) bench-ncf          DOMAIN=game
+bench-lightgcn-game:    ; @$(MAKE) bench-lightgcn     DOMAIN=game
+bench-deepfm-game:      ; @$(MAKE) bench-deepfm       DOMAIN=game
+bench-sbert-game:       ; @$(MAKE) bench-sbert        DOMAIN=game
 
-# ── Benchmark: all models in parallel ─────────────────────────────────────────
-# Use: make bench-all -j7   (to run all 7 models in parallel)
+bench-single-game: bench-mf-bpr-game bench-mf-explicit-game bench-ncf-game \
+                   bench-lightgcn-game bench-deepfm-game bench-sbert-game
 
-bench-all: bench-mf bench-cmf bench-ncf bench-lightgcn bench-two_tower bench-deepfm bench-deepapf
+# movie variants
+bench-mf-bpr-movie:      ; @$(MAKE) bench-mf-bpr      DOMAIN=movie
+bench-mf-explicit-movie: ; @$(MAKE) bench-mf-explicit  DOMAIN=movie
+bench-ncf-movie:         ; @$(MAKE) bench-ncf          DOMAIN=movie
+bench-lightgcn-movie:    ; @$(MAKE) bench-lightgcn     DOMAIN=movie
+bench-deepfm-movie:      ; @$(MAKE) bench-deepfm       DOMAIN=movie
+bench-sbert-movie:       ; @$(MAKE) bench-sbert        DOMAIN=movie
 
-# ── Benchmark: aggregate results + plots ──────────────────────────────────────
-# Depends on bench-all so Make knows to wait for all models to finish first
+bench-single-movie: bench-mf-bpr-movie bench-mf-explicit-movie bench-ncf-movie \
+                    bench-lightgcn-movie bench-deepfm-movie bench-sbert-movie
 
-bench-aggregate: bench-all
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/aggregate_benchmark.py
+# Run both domains together (12 jobs)
+bench-single: bench-single-game bench-single-movie
 
-# ── Full pipeline: parallel train → aggregate ─────────────────────────────────
-# Use: make benchmark -j7   (to run all 7 models in parallel, then aggregate)
+# ── Cross-domain models ───────────────────────────────────────────────────────
+# These always train on both domains and evaluate on game (by design).
 
-benchmark: bench-aggregate
+.PHONY: bench-bi-tgcf bench-deepapf bench-cmf bench-cross
+
+bench-bi-tgcf: $(LOG_DIR)
+	@echo "[bi-tgcf] — logs: $(LOG_DIR)/bi_tgcf.log"
+	@$(PYTHON) $(BENCH_DIR)/bench_bi_tgcf.py \
+		2>&1 | tee $(LOG_DIR)/bi_tgcf.log
+
+bench-deepapf: $(LOG_DIR)
+	@echo "[deepapf] — logs: $(LOG_DIR)/deepapf.log"
+	@$(PYTHON) $(BENCH_DIR)/bench_deepapf.py \
+		2>&1 | tee $(LOG_DIR)/deepapf.log
+
+bench-cmf: $(LOG_DIR)
+	@echo "[cmf] — logs: $(LOG_DIR)/cmf.log"
+	@$(PYTHON) $(BENCH_DIR)/bench_cmf.py \
+		2>&1 | tee $(LOG_DIR)/cmf.log
+
+# Run with: make bench-cross -j3
+bench-cross: bench-bi-tgcf bench-deepapf bench-cmf
+
+# ── Combined: single (both domains) + cross — fully parallel ─────────────────
+# Run with: make bench-all -j15   (15 independent jobs)
+
+.PHONY: bench-all
+
+bench-all: bench-single bench-cross
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
 
-clean:
-	@echo "Cleaning build artifacts..."
-	@find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
-	@rm -rf artifacts/results/*.json
-	@echo "Clean complete."
+encode-sbert:
+	@$(PYTHON) ml/scripts/generate_sbert_embeddings.py
 
 plots:
-	@echo "🎨 Generating visualization plots..."
-	$(ACTIVATE) $(PYTHON) $(SCRIPTS)/generate_plots.py
+	@$(PYTHON) ml/scripts/generate_plots.py
+
+clean:
+	@echo "Cleaning..."
+	@find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+	@rm -rf artifacts/results/*.json
+	@echo "Done."
 
 setup:
-	@echo "Installing Python dependencies..."
 	@pip install -r requirements.txt
-	@echo "Setup complete. Run 'make run' to start the server."

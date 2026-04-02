@@ -117,6 +117,37 @@ def _build_rec_rows(user_external_id: str, user_id: int, user_name: str) -> dict
     ]
 
     rows = []
+
+    # ── SBERT content-based row: "Because You Rated" ──────────────────────────
+    # Seeded from the user's last 3 rated items so it reflects recent taste.
+    if "sbert" in _rec_service.embeddings:
+        last_ratings = db_service.get_user_ratings(user_external_id, limit=3)
+        seed_ids = [r["item_id"] for r in last_ratings]
+        if seed_ids:
+            all_rated_ids = {
+                r["item_id"]
+                for r in db_service.get_user_ratings(user_external_id, limit=1000)
+            }
+            sbert_recs = _rec_service.get_sbert_recommendations_from_seeds(
+                seed_ids, exclude_ids=all_rated_ids, limit=15
+            )
+            if sbert_recs:
+                item_map = db_service.get_items_bulk([r["item_id"] for r in sbert_recs])
+                sbert_items_out = [
+                    _item_to_out(item_map[r["item_id"]], score=r["score"],
+                                 reason="Content Similarity (SBERT)")
+                    for r in sbert_recs
+                    if r["item_id"] in item_map
+                ]
+                if sbert_items_out:
+                    rows.append({
+                        "key":      "sbert",
+                        "title":    "Because You Rated",
+                        "subtitle": "Semantically similar to your recent ratings",
+                        "items":    sbert_items_out,
+                    })
+
+    # ── Collaborative-filtering rows ───────────────────────────────────────────
     for algo, title, subtitle in algo_configs:
         if algo not in _rec_service.embeddings:
             continue
@@ -173,9 +204,13 @@ def health():
 # ── Users ─────────────────────────────────────────────────────────────────────
 
 @app.get("/api/users")
-def list_users(limit: int = Query(20, ge=1, le=200)):
+def list_users(
+    limit: int = Query(20, ge=1, le=200),
+    min_ratings: int = Query(0, ge=0),
+    max_ratings: int = Query(0, ge=0),
+):
     # Over-fetch to get enough mapped users (embeddings cover ~37k of 136k)
-    users = db_service.get_users(limit=5000)
+    users = db_service.get_users(limit=5000, min_ratings=min_ratings, max_ratings=max_ratings)
     known = _rec_service.user_to_idx
     mapped = [u for u in users if u["external_id"] in known][:limit]
     return [_user_to_sample(u) for u in mapped]
@@ -254,6 +289,38 @@ def get_item(item_idx: int):
     if not item:
         raise HTTPException(404, "Item not found")
     return _item_to_detail(item)
+
+
+@app.get("/api/items/{item_idx}/similar")
+def get_similar_items(item_idx: int, limit: int = Query(10, ge=1, le=50)):
+    """Return items semantically similar to the given item via SBERT content embeddings.
+
+    Returns same-domain and cross-domain results separately.
+    """
+    anchor = db_service.get_item_by_idx(item_idx)
+    if not anchor:
+        raise HTTPException(404, "Item not found")
+
+    anchor_domain = anchor.get("domain", "movie")
+    same_recs, cross_recs = _rec_service.get_similar_by_content_split(
+        anchor["external_id"], anchor_domain, limit=limit
+    )
+
+    if not same_recs and not cross_recs:
+        # Fallback: same-domain popular items when SBERT embeddings aren't loaded yet
+        fallback = db_service.get_similar_items_by_idx(item_idx, limit=limit)
+        return {"items": [_item_to_out(it, reason="Popular in category") for it in fallback], "cross_domain_items": [], "total": len(fallback)}
+
+    all_recs = same_recs + cross_recs
+    item_map = db_service.get_items_bulk([r["item_id"] for r in all_recs])
+
+    def _to_out(r: dict) -> Optional[dict]:
+        it = item_map.get(r["item_id"])
+        return _item_to_out(it, score=r["score"], reason="Content Similarity (SBERT)") if it else None
+
+    same_out = [o for r in same_recs if (o := _to_out(r)) is not None]
+    cross_out = [o for r in cross_recs if (o := _to_out(r)) is not None]
+    return {"items": same_out, "cross_domain_items": cross_out, "total": len(same_out) + len(cross_out)}
 
 
 @app.get("/api/items/{item_idx}/graph")
@@ -398,6 +465,22 @@ def submit_rating(body: RatingIn):
     if not ok:
         raise HTTPException(500, "Failed to save rating")
     return {"success": True, "message": "Rating saved"}
+
+
+# ── Retrain ───────────────────────────────────────────────────────────────────
+
+import logging as _logging
+_retrain_logger = _logging.getLogger(__name__)
+
+@app.post("/api/retrain")
+def retrain():
+    """Retrain fast models (MF SGD, < 30s) on all current DB ratings and hot-swap embeddings."""
+    try:
+        result = _rec_service.retrain_fast_models()
+        return {"status": "done", **result}
+    except Exception as exc:
+        _retrain_logger.error("Retraining failed: %s", exc)
+        raise HTTPException(500, f"Retraining failed: {exc}")
 
 
 # ── Search & Trending (legacy) ────────────────────────────────────────────────

@@ -3,19 +3,23 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { getRecommendations, searchItems, getUser } from "@/lib/api";
-import type { SampleUser, RecommendationRow, RecommendationResponse, ItemOut, SearchResponse } from "@/types";
-import { RefreshCw, Search, Star, ChevronLeft, ChevronRight, X, LogOut } from "lucide-react";
+import { getRecommendations, searchItems, getUser, retrainModels } from "@/lib/api";
+import type { SampleUser, UserProfile, RecommendationRow, RecommendationResponse, ItemOut, SearchResponse } from "@/types";
+import { RefreshCw, Search, Star, ChevronLeft, ChevronRight, ChevronDown, X, LogOut } from "lucide-react";
 
 export default function RecommendationsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const userId = Number(searchParams.get("user")) || 0;
 
-  const [user, setUser] = useState<SampleUser | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
   const [rows, setRows] = useState<RecommendationRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retraining, setRetraining] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastRetrain, setLastRetrain] = useState<{ models: string[]; elapsed_s: number } | null>(null);
+
+  const [ratedOpen, setRatedOpen] = useState(false);
 
   // Search state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -77,16 +81,46 @@ export default function RecommendationsPage() {
     const onStorage = (e: StorageEvent) => {
       if (e.key === "crossrec_needs_refresh") void maybeRefresh();
     };
+    // visibilitychange: tab switch / window minimize+restore
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void maybeRefresh();
+    };
+    // popstate: browser back/forward button and router.back()
+    const onPopState = () => void maybeRefresh();
+    // focus: window regains focus
+    const onFocus = () => void maybeRefresh();
+    // Poll every 1s as a catch-all for Next.js SPA navigation that fires no events
+    const interval = setInterval(() => {
+      if (localStorage.getItem("crossrec_needs_refresh")) void maybeRefresh();
+    }, 1000);
+
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("storage", onStorage);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [userId, fetchRecs, fetchUserById]);
 
   const handleRefresh = async () => {
+    // Step 1: retrain fast models (MF SGD, ~5s) on updated ratings
+    setRetraining(true);
+    try {
+      const result = await retrainModels();
+      setLastRetrain({ models: result.models, elapsed_s: result.elapsed_s });
+    } catch (e) {
+      console.error("Retrain failed:", e);
+    }
+    setRetraining(false);
+
+    // Step 2: fetch fresh recommendations using the new embeddings
     setRefreshing(true);
-    await Promise.all([
-      fetchRecs(userId),
-      fetchUserById(userId),
-    ]);
+    await Promise.all([fetchRecs(userId), fetchUserById(userId)]);
     setRefreshing(false);
   };
 
@@ -139,14 +173,21 @@ export default function RecommendationsPage() {
             >
               <Search className="h-5 w-5" />
             </button>
-            <button
-              onClick={handleRefresh}
-              disabled={refreshing}
-              className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-xs font-medium text-gray-300 hover:bg-gray-800 transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              Refresh
-            </button>
+            <div className="flex items-center gap-2">
+              {lastRetrain && !retraining && !refreshing && (
+                <span className="rounded-full bg-green-500/20 px-2 py-0.5 text-[10px] font-medium text-green-400">
+                  {lastRetrain.models.join(", ").toUpperCase()} retrained ({lastRetrain.elapsed_s}s)
+                </span>
+              )}
+              <button
+                onClick={handleRefresh}
+                disabled={retraining || refreshing}
+                className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-xs font-medium text-gray-300 hover:bg-gray-800 transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${(retraining || refreshing) ? "animate-spin" : ""}`} />
+                {retraining ? "Retraining MF…" : refreshing ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
             <button
               onClick={handleLogout}
               className="flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-1.5 text-xs font-medium text-gray-300 hover:bg-red-900/30 hover:border-red-700/50 hover:text-red-300 transition-colors"
@@ -202,6 +243,48 @@ export default function RecommendationsPage() {
         </div>
       )}
 
+      {/* Past Rated Items — collapsible */}
+      {user?.ratings && user.ratings.length > 0 && (
+        <div className="mx-auto mt-4 max-w-7xl px-4 sm:px-6">
+          <button
+            onClick={() => setRatedOpen((o) => !o)}
+            className="flex w-full items-center justify-between rounded-xl border border-gray-800 bg-[#12121a] px-4 py-3 text-left transition-colors hover:bg-[#1a1a2e]"
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-base">⭐</span>
+              <span className="text-sm font-semibold text-gray-200">Your Rated Items</span>
+              <span className="rounded-full bg-gray-800 px-2 py-0.5 text-[10px] text-gray-400">
+                {user.ratings.length}
+              </span>
+            </div>
+            <ChevronDown className={`h-4 w-4 text-gray-500 transition-transform ${ratedOpen ? "rotate-180" : ""}`} />
+          </button>
+
+          {ratedOpen && (
+            <div className="mt-2 rounded-xl border border-gray-800 bg-[#0d0d15] divide-y divide-gray-800/60">
+              {user.ratings.map((r) => (
+                <Link
+                  key={r.item_id}
+                  href={`/item/${r.item_idx ?? 0}?user=${userId}`}
+                  className="flex items-center gap-3 px-4 py-2.5 hover:bg-[#1a1a2e] transition-colors first:rounded-t-xl last:rounded-b-xl"
+                >
+                  <span className="text-base shrink-0">{r.domain === "movie" ? "🎬" : "🎮"}</span>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-gray-200 truncate">{r.title}</p>
+                    {r.genres && <p className="text-[10px] text-gray-500 truncate">{r.genres}</p>}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {[1,2,3,4,5].map((s) => (
+                      <Star key={s} className={`h-3 w-3 ${s <= r.rating ? "fill-amber-400 text-amber-400" : "text-gray-700"}`} />
+                    ))}
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Recommendation Rows */}
       <div className="mt-6 space-y-8">
         {loading ? (
@@ -220,7 +303,12 @@ export default function RecommendationsPage() {
 
 /* ── Recommendation Row ─────────────────────────────────────── */
 
-function RecommendationRowSection({ row, userId }: { row: RecommendationRow; userId: number }) {
+function DomainLane({ items, userId, label, emoji }: {
+  items: ItemOut[];
+  userId: number;
+  label: string;
+  emoji: string;
+}) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const scroll = (dir: "left" | "right") => {
@@ -229,10 +317,44 @@ function RecommendationRowSection({ row, userId }: { row: RecommendationRow; use
     scrollRef.current.scrollBy({ left: dir === "left" ? -amount : amount, behavior: "smooth" });
   };
 
+  if (items.length === 0) return null;
+
+  return (
+    <div>
+      <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+        <span>{emoji}</span> {label}
+      </p>
+      <div className="group relative">
+        <button
+          onClick={() => scroll("left")}
+          className="absolute -left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/70 p-2 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black"
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+        <div ref={scrollRef} className="flex gap-3 overflow-x-auto scrollbar-hide pb-2">
+          {items.map((item) => (
+            <ItemCard key={item.idx} item={item} userId={userId} />
+          ))}
+        </div>
+        <button
+          onClick={() => scroll("right")}
+          className="absolute -right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/70 p-2 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black"
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RecommendationRowSection({ row, userId }: { row: RecommendationRow; userId: number }) {
+  const movies = row.items.filter((it) => it.domain === "movie");
+  const games  = row.items.filter((it) => it.domain === "game");
+
   const rowIcon: Record<string, string> = {
     mf: "⚡", ncf: "🧪", lightgcn: "🧠",
     cmf: "🔗", emcdr: "🌉", bi_tgcf: "🔄",
-    content_similarity: "🎯", popular: "🔥",
+    sbert: "🎯", content_similarity: "🎯", popular: "🔥",
   };
 
   return (
@@ -246,26 +368,12 @@ function RecommendationRowSection({ row, userId }: { row: RecommendationRow; use
           </div>
         </div>
 
-        <div className="group relative">
-          <button
-            onClick={() => scroll("left")}
-            className="absolute -left-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/70 p-2 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black"
-          >
-            <ChevronLeft className="h-5 w-5" />
-          </button>
-
-          <div ref={scrollRef} className="flex gap-3 overflow-x-auto scrollbar-hide pb-2">
-            {row.items.map((item) => (
-              <ItemCard key={item.idx} item={item} userId={userId} />
-            ))}
-          </div>
-
-          <button
-            onClick={() => scroll("right")}
-            className="absolute -right-3 top-1/2 z-10 -translate-y-1/2 rounded-full bg-black/70 p-2 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black"
-          >
-            <ChevronRight className="h-5 w-5" />
-          </button>
+        <div className="space-y-4">
+          <DomainLane items={movies} userId={userId} label="Movies" emoji="🎬" />
+          {movies.length > 0 && games.length > 0 && (
+            <div className="border-t border-gray-800/60" />
+          )}
+          <DomainLane items={games}  userId={userId} label="Games"  emoji="🎮" />
         </div>
       </div>
     </section>

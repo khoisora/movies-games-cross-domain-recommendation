@@ -25,8 +25,8 @@ torchvision==0.16.2
 torch-geometric==2.3.1
 
 # ML - Embeddings
-sentence-transformers==2.2.2
-transformers==4.36.2
+sentence-transformers==2.7.0   # 2.2.2 incompatible with huggingface_hub>=0.16; 3.x requires torch>=2.4
+transformers==4.45.2           # <4.46 required for torch 2.1.2 (register_pytree_node not in 2.1.2)
 
 # ML - Retrieval
 faiss-cpu==1.13.2

@@ -14,7 +14,7 @@ export default function HomePage() {
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
-    getUsers()
+    getUsers(20, 30)
       .then(setUsers)
       .catch(() => {})
       .finally(() => setLoading(false));

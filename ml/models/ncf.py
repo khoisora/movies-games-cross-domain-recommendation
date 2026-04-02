@@ -256,21 +256,40 @@ class NCF:
 
             self.model.eval()
             with torch.no_grad():
+                device = next(self.model.parameters()).device
+
+                # Fast path: score only a requested subset of items.
+                if item_indices is not None:
+                    req = np.asarray(item_indices, dtype=np.int64)
+                    out = np.full(len(req), -np.inf, dtype=np.float32)
+
+                    # Map our item indices -> recbole token ids (skip unknowns)
+                    recbole_iids = []
+                    out_pos = []
+                    for pos, our_iidx in enumerate(req.tolist()):
+                        rid = self._idx_to_recbole_iid.get(int(our_iidx))
+                        if rid is None:
+                            continue
+                        recbole_iids.append(rid)
+                        out_pos.append(pos)
+
+                    if recbole_iids:
+                        item_tensor = torch.tensor(recbole_iids, dtype=torch.long, device=device)
+                        user_tensor = torch.full((len(recbole_iids),), recbole_uid, dtype=torch.long, device=device)
+                        raw_scores = self.model.forward(user_tensor, item_tensor).detach().cpu().numpy().astype(np.float32)
+                        out[np.asarray(out_pos, dtype=np.int64)] = raw_scores
+
+                    return out
+
+                # Full-catalog scoring (used for generic callers)
                 n_items = len(self._recbole_item_ids)
-                user_tensor = torch.full(
-                    (n_items,), recbole_uid, dtype=torch.long
-                ).to(self._recbole_item_ids.device)
+                user_tensor = torch.full((n_items,), recbole_uid, dtype=torch.long, device=device)
 
-                # Full NeuMF forward: GMF + MLP + predict layer
-                raw_scores = self.model.forward(user_tensor, self._recbole_item_ids)
-                raw_scores = raw_scores.cpu().numpy()
+                raw_scores = self.model.forward(user_tensor, self._recbole_item_ids).detach().cpu().numpy()
 
-            # Map back to our index space
-            scores = np.zeros(self.num_items)
-            scores[self._our_item_indices] = raw_scores
-
-            if item_indices is not None:
-                return scores[item_indices]
+            # Map back to our index space (scores for items seen by RecBole; others left at 0)
+            scores = np.zeros(self.num_items, dtype=np.float32)
+            scores[self._our_item_indices] = raw_scores.astype(np.float32, copy=False)
             return scores
         except Exception as e:
             logger.warning(f"Prediction failed for user {user_idx}: {e}")

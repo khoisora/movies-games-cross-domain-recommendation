@@ -262,10 +262,9 @@ class MatrixFactorization:
                     np.add.at(self.user_embeddings, batch_users, -lr * user_grad)
                     np.add.at(self.item_embeddings, batch_items, -lr * item_grad)
 
-                if (epoch + 1) % 5 == 0:
-                    sample_preds = np.sum(self.user_embeddings[user_indices[:1000]] * self.item_embeddings[item_indices[:1000]], axis=1)
-                    sample_loss = np.mean((1.0 - sample_preds) ** 2)
-                    logger.info(f"MF SGD epoch {epoch + 1}/{epochs} completed, sample loss: {sample_loss:.4f}")
+                sample_preds = np.sum(self.user_embeddings[user_indices[:1000]] * self.item_embeddings[item_indices[:1000]], axis=1)
+                sample_loss = np.mean((1.0 - sample_preds) ** 2)
+                logger.info("MF SGD epoch %d/%d  loss=%.4f", epoch + 1, epochs, sample_loss)
 
             train_time = time.time() - start_time
 

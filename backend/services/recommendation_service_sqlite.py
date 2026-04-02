@@ -19,7 +19,7 @@ class RecommendationService:
     """Service for generating recommendations using trained models and SQLite."""
 
     # Cross-domain models use movie+game unified index space
-    _CROSS_DOMAIN_MODELS = {"cmf", "deepapf", "bi_tgcf"}
+    _CROSS_DOMAIN_MODELS = {"cmf", "deepapf", "bi_tgcf", "sbert"}
 
     def __init__(self, artifacts_dir: str | Path = _DEFAULT_ARTIFACTS_DIR):
         self.artifacts_dir = Path(artifacts_dir)
@@ -105,12 +105,25 @@ class RecommendationService:
             "deepapf":  "deepapf",
             "bi_tgcf":  "bi_tgcf",
             "deepfm":   "deepfm",
+            "sbert":    "sbert",
         }
+        # Models that only need item embeddings at inference time (no user file required)
+        _item_only_models = {"sbert"}
+
         for key, prefix in model_files.items():
             try:
                 u_file = self.artifacts_dir / f"{prefix}_user.npy"
                 i_file = self.artifacts_dir / f"{prefix}_item.npy"
-                if u_file.exists() and i_file.exists():
+                if key in _item_only_models:
+                    # SBERT is content-based: only item embeddings are needed.
+                    # User embeddings are computed on-the-fly from seed items at inference.
+                    if i_file.exists():
+                        it = np.load(i_file)
+                        self.embeddings[key] = {"item": it}
+                        logger.info("Loaded %s item embeddings: items=%d", key, it.shape[0])
+                    else:
+                        logger.warning("Item embeddings not found for %s (%s_item.npy)", key, prefix)
+                elif u_file.exists() and i_file.exists():
                     u = np.load(u_file)
                     it = np.load(i_file)
                     self.embeddings[key] = {"user": u, "item": it}
@@ -152,6 +165,9 @@ class RecommendationService:
     
     def _get_embedding_recommendations(self, user_idx: int, algorithm: str, limit: int) -> List[Dict[str, Any]]:
         """Get recommendations for any algorithm using dot-product scoring on embeddings."""
+        if "user" not in self.embeddings.get(algorithm, {}):
+            # Item-only models (e.g. SBERT) cannot use this CF path.
+            return self._get_popular_recommendations(algorithm, limit)
         user_emb = self.embeddings[algorithm]["user"][user_idx]
         item_emb = self.embeddings[algorithm]["item"]
         scores = np.dot(item_emb, user_emb)
@@ -207,6 +223,210 @@ class RecommendationService:
         result = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
         return result[:limit]
     
+    def get_sbert_recommendations_from_seeds(
+        self,
+        seed_external_ids: list[str],
+        exclude_ids: set[str],
+        limit: int = 12,
+    ) -> list[dict]:
+        """Return items most similar to the given seed items using SBERT embeddings.
+
+        The query vector is the L2-normalised mean of the seed items' SBERT
+        embeddings.  Items in exclude_ids are filtered out.
+
+        Args:
+            seed_external_ids: external_ids of the seed items (e.g. last 3 rated).
+            exclude_ids:        external_ids to exclude (already rated, etc.).
+            limit:              number of results to return.
+        """
+        if "sbert" not in self.embeddings:
+            return []
+
+        item_emb = self.embeddings["sbert"]["item"]   # (N, dim) L2-normalised
+
+        # Build seed embedding = mean of seed item embeddings
+        seed_vecs: list[np.ndarray] = []
+        for ext_id in seed_external_ids:
+            idx = self.cd_item_to_idx.get(str(ext_id))
+            if idx is not None and idx < item_emb.shape[0]:
+                seed_vecs.append(item_emb[idx])
+
+        if not seed_vecs:
+            return []
+
+        query = np.mean(seed_vecs, axis=0).astype(np.float32)
+        norm = np.linalg.norm(query)
+        if norm > 0:
+            query /= norm
+
+        scores = item_emb @ query  # cosine similarities
+
+        # Convert exclude_ids to cross-domain indices for fast filtering
+        exclude_indices: set[int] = set()
+        for ext_id in exclude_ids:
+            idx = self.cd_item_to_idx.get(str(ext_id))
+            if idx is not None:
+                exclude_indices.add(idx)
+
+        top_indices = np.argsort(scores)[::-1][: limit + len(exclude_indices) + 20]
+        results: list[dict] = []
+        for idx in top_indices:
+            if len(results) >= limit:
+                break
+            if int(idx) in exclude_indices:
+                continue
+            ext_id = self.cd_idx_to_item.get(int(idx))
+            if not ext_id:
+                continue
+            results.append({"item_id": ext_id, "score": float(scores[idx]), "algorithm": "sbert"})
+
+        return results
+
+    def get_similar_by_content(
+        self,
+        item_external_id: str,
+        limit: int = 10,
+    ) -> list[dict]:
+        """Return items most similar to the given item using SBERT cosine similarity.
+
+        Args:
+            item_external_id: external_id of the anchor item.
+            limit:            number of similar items to return.
+        """
+        if "sbert" not in self.embeddings:
+            return []
+
+        item_emb = self.embeddings["sbert"]["item"]   # (N, dim) L2-normalised
+
+        anchor_idx = self.cd_item_to_idx.get(str(item_external_id))
+        if anchor_idx is None or anchor_idx >= item_emb.shape[0]:
+            return []
+
+        query = item_emb[anchor_idx]
+        scores = item_emb @ query  # cosine similarities
+
+        # Exclude the anchor itself
+        top_indices = np.argsort(scores)[::-1][: limit + 5]
+        results: list[dict] = []
+        for idx in top_indices:
+            if len(results) >= limit:
+                break
+            if int(idx) == anchor_idx:
+                continue
+            ext_id = self.cd_idx_to_item.get(int(idx))
+            if not ext_id:
+                continue
+            results.append({"item_id": ext_id, "score": float(scores[idx]), "algorithm": "sbert"})
+
+        return results
+
+    def get_similar_by_content_split(
+        self,
+        item_external_id: str,
+        anchor_domain: str,
+        limit: int = 10,
+    ) -> tuple[list[dict], list[dict]]:
+        """Return (same_domain, cross_domain) similar items via SBERT cosine similarity.
+
+        Computes similarities once, bulk-fetches item domains from DB, then splits
+        results into same-domain and opposite-domain buckets.
+        """
+        if "sbert" not in self.embeddings:
+            return [], []
+
+        item_emb = self.embeddings["sbert"]["item"]
+
+        anchor_idx = self.cd_item_to_idx.get(str(item_external_id))
+        if anchor_idx is None or anchor_idx >= item_emb.shape[0]:
+            return [], []
+
+        query = item_emb[anchor_idx]
+        scores = item_emb @ query
+
+        # Fetch enough candidates to fill both domain buckets
+        fetch_n = limit * 8 + 20
+        top_indices = np.argsort(scores)[::-1][:fetch_n]
+
+        candidates = []
+        for idx in top_indices:
+            if int(idx) == anchor_idx:
+                continue
+            ext_id = self.cd_idx_to_item.get(int(idx))
+            if ext_id:
+                candidates.append({"item_id": ext_id, "score": float(scores[idx]), "algorithm": "sbert"})
+
+        # Bulk fetch domains for all candidates
+        ext_ids = [c["item_id"] for c in candidates]
+        items_map = db_service.get_items_bulk(ext_ids)
+
+        cross_domain = "game" if anchor_domain == "movie" else "movie"
+        same: list[dict] = []
+        cross: list[dict] = []
+        for c in candidates:
+            item_data = items_map.get(c["item_id"])
+            if not item_data:
+                continue
+            domain = item_data.get("domain", "")
+            if domain == anchor_domain and len(same) < limit:
+                same.append(c)
+            elif domain == cross_domain and len(cross) < limit:
+                cross.append(c)
+            if len(same) >= limit and len(cross) >= limit:
+                break
+
+        return same, cross
+
+    def retrain_fast_models(self) -> dict:
+        """Retrain MF (SGD) on all current DB ratings and reload in-memory embeddings.
+
+        MF SGD trains in ~5s so it qualifies as a "fast" model (< 30s threshold).
+        All other models (NCF, LightGCN, CMF, DeepAPF, Bi-TGCF, DeepFM) take 1–18 min
+        and are intentionally excluded.
+        """
+        import time
+        from ml.models.matrix_factorization import MatrixFactorization
+
+        if not self.user_to_idx or not self.item_to_idx:
+            raise RuntimeError("User/item mappings not loaded; cannot retrain")
+
+        t0 = time.time()
+        logger.info("Starting MF SGD retraining on all DB ratings...")
+
+        ratings_df = self._get_all_ratings_df()
+        logger.info("Loaded %d ratings from DB for retraining", len(ratings_df))
+
+        num_users = len(self.user_to_idx)
+        num_items = len(self.item_to_idx)
+
+        mf = MatrixFactorization(num_users, num_items, embedding_dim=64, device="cpu")
+        mf.fit(
+            ratings_df,
+            self.user_to_idx,
+            self.item_to_idx,
+            epochs=20,
+            lr=0.005,
+            reg_lambda=0.01,
+            batch_size=4096,
+        )
+
+        user_emb = mf.get_user_embeddings()
+        item_emb = mf.get_item_embeddings()
+
+        np.save(self.artifacts_dir / "mf_user.npy", user_emb)
+        np.save(self.artifacts_dir / "mf_item.npy", item_emb)
+
+        # Hot-swap in-memory embeddings so next request uses the fresh model
+        self.embeddings["mf"] = {"user": user_emb, "item": item_emb}
+
+        elapsed = round(time.time() - t0, 2)
+        logger.info("MF retraining done in %.2fs", elapsed)
+        return {"models": ["mf"], "elapsed_s": elapsed}
+
+    def _get_all_ratings_df(self) -> pd.DataFrame:
+        """Return all ratings from DB as a DataFrame with user_id/item_id/rating columns."""
+        rows = db_service.execute_query("SELECT user_id, item_id, rating FROM ratings")
+        return pd.DataFrame(rows if rows else [], columns=["user_id", "item_id", "rating"])
+
     def _get_popular_recommendations(self, algorithm: str, limit: int) -> List[Dict[str, Any]]:
         """Get popular items as fallback recommendations."""
         try:

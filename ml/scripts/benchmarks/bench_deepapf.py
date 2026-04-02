@@ -1,7 +1,10 @@
 """DeepAPF — cross-domain model."""
 from __future__ import annotations
+import logging
 import sys, time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _bench_dir = str(Path(__file__).resolve().parent.parent)
 _root = str(Path(__file__).resolve().parent.parent.parent.parent)

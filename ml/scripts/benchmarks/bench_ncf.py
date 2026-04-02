@@ -1,8 +1,10 @@
 """NCF / NeuMF (RecBole) — single-domain benchmark."""
 from __future__ import annotations
+import argparse
 import logging
 import sys, time
 from pathlib import Path
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +17,6 @@ for p in (_bench_dir, _root):
 from benchmark_common import (
     load_cross_domain_split, verify_no_leakage, evaluate_cross_domain,
     save_embedding_artifacts, save_result, save_mappings, setup_logging,
-    monitor_training_progress,
 )
 from ml.models.ncf import NCF
 
@@ -23,41 +24,45 @@ ALGO = "NCF"
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=f"{ALGO} benchmark")
+    parser.add_argument("--domain", choices=["game", "movie"], default="game",
+                        help="Target domain to benchmark (default: game)")
+    parser.add_argument("--epochs", type=int, default=50,
+                        help="Training epochs for NeuMF (default: 50)")
+    args = parser.parse_args()
+
     setup_logging()
-    # Use cross-domain split for fair comparison (evaluated on game items only)
-    data = load_cross_domain_split()
+    data = load_cross_domain_split(target_domain=args.domain)
     verify_no_leakage(data)
     save_mappings(data)
-    
-    # For single-domain model, only use game training data
-    train_df = data.game_train
-    user_to_idx = data.user_to_idx
-    item_to_idx = data.item_to_idx
-    num_users, num_items = len(user_to_idx), len(item_to_idx)
-    device = "cpu"  # Use CPU for consistency
+
+    train_df = data.target_train
+    num_users, num_items = data.num_users, data.num_items
+    device = "cpu"
 
     t0 = time.time()
-    logger.info(f"Starting {ALGO} training for 50 epochs...")
-    
-    # Start progress monitoring in background
-    import threading
-    def progress_monitor():
-        while True:
-            monitor_training_progress(t0, ALGO, total_epochs=50)
-            time.sleep(20)  # Log every 20 seconds
-            
-    monitor_thread = threading.Thread(target=progress_monitor, daemon=True)
-    monitor_thread.start()
-    
+    logger.info("Starting %s [domain=%s] training for %d epochs...", ALGO, args.domain, args.epochs)
+
     ncf = NCF(num_users, num_items, embedding_dim=64, device=device)
-    ncf.fit(train_df, user_to_idx, item_to_idx,
-            epochs=50, lr=0.001, reg_lambda=0.001, batch_size=4096)
+    ncf.fit(train_df, data.user_to_idx, data.item_to_idx,
+            epochs=args.epochs, lr=0.001, reg_lambda=0.001, batch_size=4096)
     train_time = time.time() - t0
 
-    metrics = evaluate_cross_domain(ALGO, lambda uid: ncf.predict(uid), data)
+    # IMPORTANT: NeuMF inference is expensive if we score the full unified catalog.
+    # For our benchmark protocol we only rank target-domain items, so score only
+    # those items and fill the full score vector with -inf elsewhere.
+    target_item_indices = np.array(sorted(data.target_item_indices), dtype=np.int64)
 
-    save_embedding_artifacts("ncf", ncf.get_user_embeddings(), ncf.get_item_embeddings())
-    save_result(ALGO, metrics, train_time)
+    def _predict_target_only(uid: int):
+        scores = np.full(data.num_items, -np.inf, dtype=np.float32)
+        scores[target_item_indices] = ncf.predict(uid, item_indices=target_item_indices)
+        return scores
+
+    metrics = evaluate_cross_domain(ALGO, _predict_target_only, data)
+
+    algo_key = f"ncf_{args.domain}"
+    save_embedding_artifacts(algo_key, ncf.get_user_embeddings(), ncf.get_item_embeddings())
+    save_result(f"{ALGO}_{args.domain}", metrics, train_time)
 
     print(f"Recall@10={metrics.get('recall@10', 0):.4f}")
     print(f"NDCG@10={metrics.get('ndcg@10', 0):.4f}")

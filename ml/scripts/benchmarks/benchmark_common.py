@@ -99,18 +99,28 @@ def monitor_training_progress(start_time: float, model_name: str, total_epochs: 
 
 @dataclass
 class CrossDomainSplit:
-    """All data needed by every benchmark script."""
+    """All data needed by every benchmark script.
 
-    # ── Game per-user split ──────────────────────────────────────────────
+    Target domain is configurable via ``target_domain`` (default: "game").
+    Access data generically via the ``target_*`` / ``source_all`` properties
+    so benchmark scripts work for both game and movie targets without changes.
+    """
+
+    # ── Per-user leave-last-out splits for both domains ──────────────────
     game_train: pd.DataFrame
     game_val: pd.DataFrame
     game_test: pd.DataFrame
 
-    # ── Source domain (movies) ───────────────────────────────────────────
-    movie_all: pd.DataFrame
+    movie_train: pd.DataFrame
+    movie_val: pd.DataFrame
+    movie_test: pd.DataFrame
 
-    # ── Combined training set for cross-domain models ────────────────────
-    cross_train: pd.DataFrame          # game_train ∪ movie_all
+    # ── Full domain data — used as source when the other is target ────────
+    movie_all: pd.DataFrame            # all movie interactions
+    game_all: pd.DataFrame             # all game interactions
+
+    # ── Combined training set (target_train ∪ source_all) ────────────────
+    cross_train: pd.DataFrame
 
     # ── Unified ID mappings (both domains) ───────────────────────────────
     user_to_idx: dict[str, int]
@@ -118,19 +128,61 @@ class CrossDomainSplit:
     idx_to_item: dict[int, str]
 
     # ── Domain item sets (unified indices) ───────────────────────────────
-    game_item_indices: set[int]        # candidate set for evaluation
+    game_item_indices: set[int]
     movie_item_indices: set[int]
 
-    # ── Evaluation helpers (pre-built for speed) ─────────────────────────
+    # ── Evaluation helpers for game target ───────────────────────────────
     game_test_relevant: dict[int, set[int]] = field(default_factory=dict)
     game_train_seen: dict[int, set[int]] = field(default_factory=dict)
+
+    # ── Evaluation helpers for movie target ──────────────────────────────
+    movie_test_relevant: dict[int, set[int]] = field(default_factory=dict)
+    movie_train_seen: dict[int, set[int]] = field(default_factory=dict)
+
     eval_user_indices: list[int] = field(default_factory=list)
 
     # ── User subgroups (unified user indices) ────────────────────────────
+    # cdr_cold_start: target_count<=5 AND source_count>=10 — primary CDR use case
+    # sparse_target:  target_count<=5 AND source_count<10  — sparse everywhere
+    # movie_heavy / game_heavy / balanced: warm-start users
     user_subgroups: dict[str, list[int]] = field(default_factory=dict)
+
+    # ── Active target domain ─────────────────────────────────────────────
+    target_domain: str = "game"
 
     # ── Device ───────────────────────────────────────────────────────────
     device: str = "cpu"
+
+    # ── Domain-agnostic properties ───────────────────────────────────────
+
+    @property
+    def target_train(self) -> pd.DataFrame:
+        return self.game_train if self.target_domain == "game" else self.movie_train
+
+    @property
+    def target_val(self) -> pd.DataFrame:
+        return self.game_val if self.target_domain == "game" else self.movie_val
+
+    @property
+    def target_test(self) -> pd.DataFrame:
+        return self.game_test if self.target_domain == "game" else self.movie_test
+
+    @property
+    def target_item_indices(self) -> set[int]:
+        return self.game_item_indices if self.target_domain == "game" else self.movie_item_indices
+
+    @property
+    def target_test_relevant(self) -> dict[int, set[int]]:
+        return self.game_test_relevant if self.target_domain == "game" else self.movie_test_relevant
+
+    @property
+    def target_train_seen(self) -> dict[int, set[int]]:
+        return self.game_train_seen if self.target_domain == "game" else self.movie_train_seen
+
+    @property
+    def source_all(self) -> pd.DataFrame:
+        """All source-domain interactions for cross-domain training."""
+        return self.movie_all if self.target_domain == "game" else self.game_all
 
     @property
     def num_users(self) -> int:
@@ -141,21 +193,80 @@ class CrossDomainSplit:
         return len(self.item_to_idx)
 
 
+def _leave_last_out(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Per-user leave-last-out split sorted by timestamp.
+
+    Threshold rules (inclusive of cold-start users):
+      n == 1 → 0 train, 1 test  (super cold-start: model must rely entirely on source domain)
+      n == 2 → 1 train, 1 test  (cold-start: model must rely on source domain)
+      n >= 3 → (n-2) train, 1 val, 1 test  (standard leave-last-out)
+
+    Including n=1 users enables the super_cold_start subgroup: users with zero
+    target-domain training items who can only be served via cross-domain transfer.
+    """
+    train_rows, val_rows, test_rows = [], [], []
+    ts_col = "timestamp"
+    for _, grp in df.groupby("user_id"):
+        grp = grp.sort_values(ts_col) if grp[ts_col].notna().any() else grp
+        n = len(grp)
+        if n == 1:
+            test_rows.append(grp)            # super cold-start → 0 train, 1 test
+        elif n == 2:
+            train_rows.append(grp.iloc[:1])  # cold-start: 1 train, 1 test
+            test_rows.append(grp.iloc[1:])
+        else:
+            train_rows.append(grp.iloc[: n - 2])
+            val_rows.append(grp.iloc[n - 2 : n - 1])
+            test_rows.append(grp.iloc[n - 1 :])
+    cols = df.columns
+    train = pd.concat(train_rows, ignore_index=True)
+    val = pd.concat(val_rows, ignore_index=True) if val_rows else pd.DataFrame(columns=cols)
+    test = pd.concat(test_rows, ignore_index=True) if test_rows else pd.DataFrame(columns=cols)
+    return train, val, test
+
+
+def _build_eval_structures(
+    test_df: pd.DataFrame,
+    train_df: pd.DataFrame,
+    user_to_idx: dict[str, int],
+    item_to_idx: dict[str, int],
+) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
+    """Build (test_relevant, train_seen) dicts keyed by user index."""
+    test_relevant: dict[int, set[int]] = {}
+    for _, row in test_df.iterrows():
+        uid = user_to_idx.get(normalize_id(row["user_id"]))
+        iid = item_to_idx.get(normalize_id(row["item_id"]))
+        if uid is not None and iid is not None and row["rating"] >= POSITIVE_THRESHOLD:
+            test_relevant.setdefault(uid, set()).add(iid)
+
+    train_seen: dict[int, set[int]] = {}
+    for _, row in train_df.iterrows():
+        uid = user_to_idx.get(normalize_id(row["user_id"]))
+        iid = item_to_idx.get(normalize_id(row["item_id"]))
+        if uid is not None and iid is not None:
+            train_seen.setdefault(uid, set()).add(iid)
+
+    return test_relevant, train_seen
+
+
 def load_cross_domain_split(
     max_eval_users: int = 2000,
     max_interactions: int | None = None,
+    target_domain: str = "game",
+    overlap_min_interactions: int = 0,
 ) -> CrossDomainSplit:
-    """Load ratings.parquet → per-user game split + full movie source.
+    """Load ratings.parquet → leave-last-out split for both domains.
 
     Args:
         max_eval_users: Cap on evaluation users (for speed during dev).
-                        Set to None to evaluate all test users.
-        max_interactions: Optional cap for faster benchmarks. If set, we
-                          downsample by users (per domain) to keep user
-                          histories intact.
+        max_interactions: Optional per-domain interaction cap (downsamples by user).
+        target_domain: "game" or "movie" — which domain to evaluate on.
     """
+    if target_domain not in ("game", "movie"):
+        raise ValueError(f"target_domain must be 'game' or 'movie', got {target_domain!r}")
+
     data_path = DATA_DIR / "ratings.parquet"
-    logger.info("Loading %s", data_path)
+    logger.info("Loading %s  (target_domain=%s)", data_path, target_domain)
     ratings = pd.read_parquet(data_path)
     logger.info("Loaded %d ratings (movies=%d, games=%d)",
                 len(ratings),
@@ -173,7 +284,7 @@ def load_cross_domain_split(
             if len(df) <= max_interactions:
                 return df
             users = df["user_id"].unique()
-            target_users = max(1, max_interactions // 10)  # ~10 interactions/user
+            target_users = max(1, max_interactions // 10)
             if target_users >= len(users):
                 return df
             sampled = rng.choice(users, size=target_users, replace=False)
@@ -185,33 +296,23 @@ def load_cross_domain_split(
         movie_df = _sample_by_users(movie_df, "movie")
         game_df = _sample_by_users(game_df, "game")
 
-    # ── Per-user leave-last-out on game interactions ─────────────────────
-    game_train_rows, game_val_rows, game_test_rows = [], [], []
-    ts_col = "timestamp"
-    for uid, grp in game_df.groupby("user_id"):
-        grp = grp.sort_values(ts_col) if grp[ts_col].notna().any() else grp
-        n = len(grp)
-        if n < 3:
-            game_train_rows.append(grp)          # too few → all to train
-            continue
-        game_train_rows.append(grp.iloc[: n - 2])
-        game_val_rows.append(grp.iloc[n - 2 : n - 1])
-        game_test_rows.append(grp.iloc[n - 1 :])
+    # ── Leave-last-out on both domains ───────────────────────────────────
+    game_train, game_val, game_test = _leave_last_out(game_df)
+    movie_train, movie_val, movie_test = _leave_last_out(movie_df)
 
-    game_train = pd.concat(game_train_rows, ignore_index=True)
-    game_val = pd.concat(game_val_rows, ignore_index=True) if game_val_rows else pd.DataFrame(columns=game_df.columns)
-    game_test = pd.concat(game_test_rows, ignore_index=True) if game_test_rows else pd.DataFrame(columns=game_df.columns)
-
-    logger.info("Game split: train=%d, val=%d, test=%d",
+    logger.info("Game  split: train=%d, val=%d, test=%d",
                 len(game_train), len(game_val), len(game_test))
+    logger.info("Movie split: train=%d, val=%d, test=%d",
+                len(movie_train), len(movie_val), len(movie_test))
 
-    # ── Combined training set for cross-domain models ────────────────────
-    cross_train = pd.concat([game_train, movie_df], ignore_index=True)
-    logger.info("Cross-domain training set: %d (game_train=%d + movies=%d)",
-                len(cross_train), len(game_train), len(movie_df))
+    # ── Combined training set (target_train ∪ source_all) ─────────────────
+    if target_domain == "game":
+        cross_train = pd.concat([game_train, movie_df], ignore_index=True)
+    else:
+        cross_train = pd.concat([movie_train, game_df], ignore_index=True)
+    logger.info("Cross-domain training set: %d interactions", len(cross_train))
 
-    # ── Unified ID mappings (string keys — consistent with model training) ─
-    # Use the (possibly sampled) data for consistent index spaces.
+    # ── Unified ID mappings ───────────────────────────────────────────────
     ratings_used = pd.concat([movie_df, game_df], ignore_index=True)
     all_users = sorted({normalize_id(u) for u in ratings_used["user_id"].unique()})
     all_items = sorted({normalize_id(it) for it in ratings_used["item_id"].unique()})
@@ -228,31 +329,17 @@ def load_cross_domain_split(
                 len(user_to_idx), len(item_to_idx),
                 len(game_item_indices), len(movie_item_indices))
 
-    # ── Pre-build evaluation structures ──────────────────────────────────
-    game_test_relevant: dict[int, set[int]] = {}
-    for _, row in game_test.iterrows():
-        uid = user_to_idx.get(normalize_id(row["user_id"]))
-        iid = item_to_idx.get(normalize_id(row["item_id"]))
-        if uid is not None and iid is not None and row["rating"] >= POSITIVE_THRESHOLD:
-            game_test_relevant.setdefault(uid, set()).add(iid)
+    # ── Evaluation structures for both domains ────────────────────────────
+    game_test_relevant, game_train_seen = _build_eval_structures(
+        game_test, game_train, user_to_idx, item_to_idx)
+    movie_test_relevant, movie_train_seen = _build_eval_structures(
+        movie_test, movie_train, user_to_idx, item_to_idx)
 
-    game_train_seen: dict[int, set[int]] = {}
-    for _, row in game_train.iterrows():
-        uid = user_to_idx.get(normalize_id(row["user_id"]))
-        iid = item_to_idx.get(normalize_id(row["item_id"]))
-        if uid is not None and iid is not None:
-            game_train_seen.setdefault(uid, set()).add(iid)
+    # Select eval users based on target domain
+    target_test_relevant = game_test_relevant if target_domain == "game" else movie_test_relevant
+    eval_user_indices = sorted(target_test_relevant.keys())
 
-    eval_user_indices = sorted(game_test_relevant.keys())
-    if max_eval_users is not None and len(eval_user_indices) > max_eval_users:
-        rng = np.random.RandomState(SEED)
-        eval_user_indices = sorted(
-            rng.choice(eval_user_indices, max_eval_users, replace=False)
-        )
-    logger.info("Eval users: %d (of %d with relevant test items)",
-                len(eval_user_indices), len(game_test_relevant))
-
-    # ── Subgroup assignment ──────────────────────────────────────────────
+    # ── Pre-compute interaction counts (needed for overlap filter + subgroups) ─
     _mv = movie_df.copy()
     _mv["_u"] = _mv["user_id"].map(normalize_id)
     user_movie_count: dict[str, int] = _mv.groupby("_u").size().to_dict()
@@ -260,17 +347,64 @@ def load_cross_domain_split(
     _gv["_u"] = _gv["user_id"].map(normalize_id)
     user_game_count: dict[str, int] = _gv.groupby("_u").size().to_dict()
 
+    # ── Overlap filter (paper protocol: both domains must have ≥N interactions) ─
+    if overlap_min_interactions > 0:
+        idx_to_user_pre = {v: k for k, v in user_to_idx.items()}
+        before = len(eval_user_indices)
+        eval_user_indices = [
+            uid_idx for uid_idx in eval_user_indices
+            if (uid_str := idx_to_user_pre[uid_idx])
+            and user_movie_count.get(uid_str, 0) >= overlap_min_interactions
+            and user_game_count.get(uid_str, 0) >= overlap_min_interactions
+        ]
+        logger.info(
+            "Overlap filter (both domains ≥%d): %d → %d eval users",
+            overlap_min_interactions, before, len(eval_user_indices),
+        )
+
+    if max_eval_users is not None and len(eval_user_indices) > max_eval_users:
+        rng = np.random.RandomState(SEED)
+        eval_user_indices = sorted(
+            rng.choice(eval_user_indices, max_eval_users, replace=False)
+        )
+    logger.info("Eval users (%s target): %d (of %d with relevant test items)",
+                target_domain, len(eval_user_indices), len(target_test_relevant))
+
+    # Subgroup assignment
+    # super_cold_start: exactly 1 target interaction (0 training items) + rich source
+    #   — true zero-shot CDR; single-domain models have no graph signal at all.
+    # cdr_cold_start: 2-5 target interactions + rich source history
+    #   — the primary CDR use case; cross-domain models should outperform
+    #     single-domain baselines here by leveraging source-domain signal.
+    # sparse_target: few target interactions regardless of source richness
+    # movie_heavy / game_heavy / balanced: warm-start users sorted by ratio
     subgroups: dict[str, list[int]] = {
-        "movie_heavy": [], "balanced": [], "game_heavy": [], "sparse_target": [],
+        "super_cold_start": [], # gc==1 AND mc>=5 (0 game train items, relies on source)
+        "cdr_cold_start": [],   # gc 2-5 AND mc>=10 (sparse target, rich source)
+        "movie_heavy": [],
+        "balanced": [],
+        "game_heavy": [],
+        "sparse_target": [],    # gc<=5 but insufficient source history
     }
     idx_to_user = {v: k for k, v in user_to_idx.items()}
     for uid_idx in eval_user_indices:
         uid_str = idx_to_user[uid_idx]
         mc = user_movie_count.get(uid_str, 0)
         gc = user_game_count.get(uid_str, 0)
+        target_count = gc if target_domain == "game" else mc
+        source_count = mc if target_domain == "game" else gc
 
-        if gc <= 5:
-            subgroups["sparse_target"].append(uid_idx)
+        if target_count == 1:
+            if source_count >= 5:
+                subgroups["super_cold_start"].append(uid_idx)  # zero-shot CDR cohort
+            else:
+                subgroups["sparse_target"].append(uid_idx)
+            continue
+        if target_count <= 5:
+            if source_count >= 10:
+                subgroups["cdr_cold_start"].append(uid_idx)  # ideal CDR cohort
+            else:
+                subgroups["sparse_target"].append(uid_idx)   # sparse everywhere
             continue
         if mc > 2 * gc:
             subgroups["movie_heavy"].append(uid_idx)
@@ -280,7 +414,7 @@ def load_cross_domain_split(
             subgroups["balanced"].append(uid_idx)
 
     for name, uids in subgroups.items():
-        logger.info("  subgroup %-14s : %d users", name, len(uids))
+        logger.info("  subgroup %-20s : %d users", name, len(uids))
 
     # ── Device ───────────────────────────────────────────────────────────
     device = (
@@ -292,7 +426,11 @@ def load_cross_domain_split(
         game_train=game_train,
         game_val=game_val,
         game_test=game_test,
+        movie_train=movie_train,
+        movie_val=movie_val,
+        movie_test=movie_test,
         movie_all=movie_df,
+        game_all=game_df,
         cross_train=cross_train,
         user_to_idx=user_to_idx,
         item_to_idx=item_to_idx,
@@ -301,8 +439,11 @@ def load_cross_domain_split(
         movie_item_indices=movie_item_indices,
         game_test_relevant=game_test_relevant,
         game_train_seen=game_train_seen,
+        movie_test_relevant=movie_test_relevant,
+        movie_train_seen=movie_train_seen,
         eval_user_indices=eval_user_indices,
         user_subgroups=subgroups,
+        target_domain=target_domain,
         device=device,
     )
 
@@ -312,38 +453,33 @@ def load_cross_domain_split(
 # ═══════════════════════════════════════════════════════════════════════════
 
 def verify_no_leakage(data: CrossDomainSplit) -> None:
-    """Raise AssertionError if any leakage is detected."""
+    """Raise AssertionError if any leakage is detected (checks target domain split)."""
     logger.info("Running leakage checks …")
 
-    # 1. No game test/val item appears in game_train for the same user
-    train_pairs = set(
-        zip(data.game_train["user_id"], data.game_train["item_id"])
-    )
-    test_pairs = set(
-        zip(data.game_test["user_id"], data.game_test["item_id"])
-    )
-    val_pairs = set(
-        zip(data.game_val["user_id"], data.game_val["item_id"])
-    )
+    target_train = data.target_train
+    target_test = data.target_test
+    target_val = data.target_val
+
+    # 1. No test/val item appears in train for the same user
+    train_pairs = set(zip(target_train["user_id"], target_train["item_id"]))
+    test_pairs = set(zip(target_test["user_id"], target_test["item_id"]))
+    val_pairs = set(zip(target_val["user_id"], target_val["item_id"]))
     leak_test = train_pairs & test_pairs
     leak_val = train_pairs & val_pairs
-    assert len(leak_test) == 0, f"LEAK: {len(leak_test)} game test items in train!"
-    assert len(leak_val) == 0, f"LEAK: {len(leak_val)} game val items in train!"
+    assert len(leak_test) == 0, f"LEAK: {len(leak_test)} target test items in train!"
+    assert len(leak_val) == 0, f"LEAK: {len(leak_val)} target val items in train!"
 
-    # 2. No future target interactions in training
-    #    For each test user, check that all game_train timestamps < game_test timestamp
-    if data.game_test["timestamp"].notna().any():
-        test_ts = data.game_test.groupby("user_id")["timestamp"].min().to_dict()
-        for _, row in data.game_train.iterrows():
-            uid = row["user_id"]
-            if uid in test_ts and pd.notna(row["timestamp"]) and pd.notna(test_ts[uid]):
-                assert row["timestamp"] <= test_ts[uid], (
-                    f"LEAK: user {uid} has train ts {row['timestamp']} > test ts {test_ts[uid]}"
-                )
+    # 2. No future target interactions in training — vectorised
+    if target_test["timestamp"].notna().any():
+        test_ts = target_test.groupby("user_id")["timestamp"].min()
+        train_ts = target_train[["user_id", "timestamp"]].dropna(subset=["timestamp"])
+        merged = train_ts.join(test_ts.rename("test_ts"), on="user_id", how="inner")
+        leaked = merged[merged["timestamp"] > merged["test_ts"]]
+        assert len(leaked) == 0, f"LEAK: {len(leaked)} train rows after test timestamp"
 
-    # 3. Eval users are a subset of users with game test relevant items
+    # 3. Eval users all have target test relevant items
     for uid in data.eval_user_indices:
-        assert uid in data.game_test_relevant, f"Eval user {uid} has no relevant test items"
+        assert uid in data.target_test_relevant, f"Eval user {uid} has no relevant test items"
 
     logger.info("✓ All leakage checks passed")
 
@@ -356,29 +492,38 @@ def evaluate_cross_domain(
     model_name: str,
     predict_fn,
     data: CrossDomainSplit,
+    n_neg_samples: int | None = None,
+    neg_seed: int = 42,
 ) -> dict[str, Any]:
-    """Evaluate on held-out game test set, ranking game items only.
+    """Evaluate on held-out target-domain test set, ranking target items only.
 
     Args:
         model_name: For logging.
         predict_fn: ``(user_idx: int) -> np.ndarray`` of scores for **all**
-                    items (unified index space).  Movie items are masked
-                    internally.
+                    items (unified index space).  Non-target items are masked.
         data: The shared ``CrossDomainSplit``.
+        n_neg_samples: If set (e.g. 99), use sampled-negative protocol: rank
+                       each user's positives against exactly n_neg_samples random
+                       negatives (not seen in training).  Matches the BiTGCF
+                       paper's evaluation protocol.  None = full ranking (default).
+        neg_seed: RNG seed for reproducible negative sampling.
 
     Returns:
         Dict with overall metrics + per-subgroup metrics.
     """
     num_items = data.num_items
-    game_mask = np.zeros(num_items, dtype=bool)
-    for idx in data.game_item_indices:
-        game_mask[idx] = True
+    target_items_arr = np.array(sorted(data.target_item_indices), dtype=np.int64)
+
+    target_mask = np.zeros(num_items, dtype=bool)
+    target_mask[target_items_arr] = True
+
+    rng = np.random.default_rng(neg_seed)
 
     per_user_metrics: list[dict[str, float]] = []
     per_user_uid: list[int] = []
 
     for uid in data.eval_user_indices:
-        relevant = data.game_test_relevant.get(uid, set())
+        relevant = data.target_test_relevant.get(uid, set())
         if not relevant:
             continue
         try:
@@ -386,17 +531,30 @@ def evaluate_cross_domain(
         except Exception:
             continue
 
-        # Mask non-game items → -inf
-        scores[~game_mask] = -np.inf
-
-        # Mask game items seen in training → -inf
-        for iid in data.game_train_seen.get(uid, set()):
-            if 0 <= iid < num_items:
-                scores[iid] = -np.inf
-
-        max_k = max(K_VALUES)
-        top_indices = np.argsort(scores)[::-1][:max_k]
-        recommended = top_indices.tolist()
+        if n_neg_samples is not None:
+            # ── Sampled-negative protocol (paper-style) ──────────────────
+            # Candidate pool: target items not seen in training and not relevant
+            seen = data.target_train_seen.get(uid, set())
+            neg_pool = [i for i in target_items_arr
+                        if i not in relevant and i not in seen]
+            n_draw = min(n_neg_samples, len(neg_pool))
+            sampled_negs = rng.choice(neg_pool, size=n_draw, replace=False)
+            candidates = np.array(list(relevant) + list(sampled_negs), dtype=np.int64)
+            cand_scores = scores[candidates]
+            max_k = max(K_VALUES)
+            top_in_cand = np.argsort(cand_scores)[::-1][:max_k]
+            recommended = candidates[top_in_cand].tolist()
+        else:
+            # ── Full ranking (default) ───────────────────────────────────
+            # Mask non-target items → -inf
+            scores[~target_mask] = -np.inf
+            # Mask target items seen in training → -inf
+            for iid in data.target_train_seen.get(uid, set()):
+                if 0 <= iid < num_items:
+                    scores[iid] = -np.inf
+            max_k = max(K_VALUES)
+            top_indices = np.argsort(scores)[::-1][:max_k]
+            recommended = top_indices.tolist()
 
         m = compute_all_metrics(recommended, relevant, k_values=K_VALUES)
         per_user_metrics.append(m)
@@ -405,8 +563,8 @@ def evaluate_cross_domain(
     # ── Overall aggregation ──────────────────────────────────────────────
     overall = aggregate_metrics(per_user_metrics)
     logger.info(
-        "%s  overall (%d users): Recall@10=%.4f  NDCG@10=%.4f  HR@10=%.4f",
-        model_name, len(per_user_metrics),
+        "%s [%s]  overall (%d users): Recall@10=%.4f  NDCG@10=%.4f  HR@10=%.4f",
+        model_name, data.target_domain, len(per_user_metrics),
         overall.get("recall@10", 0),
         overall.get("ndcg@10", 0),
         overall.get("hit_rate@10", 0),

@@ -50,16 +50,22 @@ class DatabaseService:
 
     # ── Users ─────────────────────────────────────────────────────────────────
 
-    def get_users(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+    def get_users(self, limit: int = 100, offset: int = 0,
+                  min_ratings: int = 0, max_ratings: int = 0) -> List[Dict[str, Any]]:
         """Return sample users ordered by rating count."""
-        return self.execute_query(
-            """SELECT id, external_id, name, avatar, taste_summary,
-                      total_ratings, avg_rating, movie_ratings, game_ratings
-               FROM users
-               ORDER BY total_ratings DESC
-               LIMIT ? OFFSET ?""",
-            (limit, offset),
-        )
+        query = """SELECT id, external_id, name, avatar, taste_summary,
+                          total_ratings, avg_rating, movie_ratings, game_ratings
+                   FROM users WHERE 1=1"""
+        params: list = []
+        if min_ratings > 0:
+            query += " AND total_ratings >= ?"
+            params.append(min_ratings)
+        if max_ratings > 0:
+            query += " AND total_ratings <= ?"
+            params.append(max_ratings)
+        query += " ORDER BY total_ratings DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        return self.execute_query(query, tuple(params))
 
     def get_user(self, user_id: int) -> Optional[Dict[str, Any]]:
         """Get user by integer id."""
@@ -233,12 +239,12 @@ class DatabaseService:
             (user_id, item_id),
         )
         if existing:
-            query = """UPDATE ratings SET rating = ?, timestamp = strftime('%s', 'now')
+            query = """UPDATE ratings SET rating = ?, timestamp = datetime('now')
                        WHERE user_id = ? AND item_id = ?"""
             params = (rating, user_id, item_id)
         else:
             query = """INSERT INTO ratings (user_id, item_id, rating, timestamp, domain)
-                       VALUES (?, ?, ?, strftime('%s', 'now'),
+                       VALUES (?, ?, ?, datetime('now'),
                                (SELECT domain FROM items WHERE external_id = ?))"""
             params = (user_id, item_id, rating, item_id)
         try:

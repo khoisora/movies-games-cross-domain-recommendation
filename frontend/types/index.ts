@@ -66,6 +66,12 @@ export interface SearchResponse {
   total: number;
 }
 
+export interface SimilarResponse {
+  items: ItemOut[];
+  cross_domain_items: ItemOut[];
+  total: number;
+}
+
 /* ── Recommendations ───────────────────────────────────────── */
 
 export interface RecommendationRow {
@@ -79,6 +85,14 @@ export interface RecommendationResponse {
   user_id: number;
   user_name: string;
   rows: RecommendationRow[];
+}
+
+/* ── Retrain ───────────────────────────────────────────────── */
+
+export interface RetrainResponse {
+  status: string;
+  models: string[];
+  elapsed_s: number;
 }
 
 /* ── Ratings ───────────────────────────────────────────────── */

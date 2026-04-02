@@ -268,12 +268,11 @@ class LightGCN:
                     best_state = {k: v.clone() for k, v in model.state_dict().items()}
                 else:
                     patience_counter += 1
-                if epoch % 5 == 0 or epoch <= 5:
-                    logger.info(
-                        "LightGCN epoch %d/%d  loss=%.6f  best=%.6f  patience=%d/%d",
-                        epoch, epochs, avg_loss, best_loss,
-                        patience_counter, early_stopping_patience,
-                    )
+                logger.info(
+                    "LightGCN epoch %d/%d  loss=%.6f  best=%.6f  patience=%d/%d",
+                    epoch, epochs, avg_loss, best_loss,
+                    patience_counter, early_stopping_patience,
+                )
 
             if patience_counter >= early_stopping_patience:
                 logger.info("LightGCN early stopping at epoch %d", epoch)

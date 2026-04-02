@@ -1,5 +1,6 @@
 """MF SGD (implicit) — single-domain benchmark."""
 from __future__ import annotations
+import argparse
 import logging
 import sys, time
 from pathlib import Path
@@ -15,7 +16,6 @@ for p in (_bench_dir, _root):
 from benchmark_common import (
     load_cross_domain_split, verify_no_leakage, evaluate_cross_domain,
     save_embedding_artifacts, save_result, save_mappings, setup_logging,
-    monitor_training_progress,
 )
 from ml.models.matrix_factorization import MatrixFactorization
 
@@ -23,41 +23,33 @@ ALGO = "MF_BPR"
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=f"{ALGO} benchmark")
+    parser.add_argument("--domain", choices=["game", "movie"], default="game",
+                        help="Target domain to benchmark (default: game)")
+    args = parser.parse_args()
+
     setup_logging()
-    # Use cross-domain split for fair comparison (evaluated on game items only)
-    data = load_cross_domain_split()
+    data = load_cross_domain_split(target_domain=args.domain)
     verify_no_leakage(data)
     save_mappings(data)
-    
-    # For single-domain model, only use game training data
-    train_df = data.game_train
-    user_to_idx = data.user_to_idx
-    item_to_idx = data.item_to_idx
-    num_users, num_items = len(user_to_idx), len(item_to_idx)
-    device = "cpu"  # Use CPU for consistency
+
+    train_df = data.target_train
+    num_users, num_items = data.num_users, data.num_items
+    device = "cpu"
 
     t0 = time.time()
-    logger.info(f"Starting {ALGO} training for 20 epochs...")
-    
-    # Start progress monitoring in background
-    import threading
-    def progress_monitor():
-        while True:
-            monitor_training_progress(t0, ALGO, total_epochs=20)
-            time.sleep(5)  # Log every 5 seconds for fast model
-            
-    monitor_thread = threading.Thread(target=progress_monitor, daemon=True)
-    monitor_thread.start()
-    
+    logger.info("Starting %s [domain=%s] training for 20 epochs...", ALGO, args.domain)
+
     mf = MatrixFactorization(num_users, num_items, embedding_dim=64, device=device)
-    mf.fit(train_df, user_to_idx, item_to_idx,
+    mf.fit(train_df, data.user_to_idx, data.item_to_idx,
            epochs=20, lr=0.005, reg_lambda=0.01, batch_size=4096)
     train_time = time.time() - t0
 
     metrics = evaluate_cross_domain(ALGO, lambda uid: mf.predict(uid), data)
 
-    save_embedding_artifacts("mf_bpr", mf.get_user_embeddings(), mf.get_item_embeddings())
-    save_result(ALGO, metrics, train_time)
+    algo_key = f"mf_bpr_{args.domain}"
+    save_embedding_artifacts(algo_key, mf.get_user_embeddings(), mf.get_item_embeddings())
+    save_result(f"{ALGO}_{args.domain}", metrics, train_time)
 
     print(f"Recall@10={metrics.get('recall@10', 0):.4f}")
     print(f"NDCG@10={metrics.get('ndcg@10', 0):.4f}")

@@ -6,7 +6,9 @@ import type {
   ItemOut,
   ItemDetail,
   SearchResponse,
+  SimilarResponse,
   RecommendationResponse,
+  RetrainResponse,
   RatingRequest,
   RatingResponse,
   GraphResponse,
@@ -29,8 +31,12 @@ async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
 
 // ── Users ───────────────────────────────────────────────────────────────
 
-export async function getUsers(): Promise<SampleUser[]> {
-  return fetchJSON<SampleUser[]>(`${API_BASE}/api/users`);
+export async function getUsers(minRatings?: number, maxRatings?: number): Promise<SampleUser[]> {
+  const params = new URLSearchParams();
+  if (minRatings != null) params.set("min_ratings", String(minRatings));
+  if (maxRatings != null) params.set("max_ratings", String(maxRatings));
+  const qs = params.toString();
+  return fetchJSON<SampleUser[]>(`${API_BASE}/api/users${qs ? `?${qs}` : ""}`);
 }
 
 export async function getUser(userId: number): Promise<UserProfile> {
@@ -50,6 +56,10 @@ export async function getRecommendations(userId: number): Promise<Recommendation
   return fetchJSON<RecommendationResponse>(`${API_BASE}/api/recommendations/${userId}`);
 }
 
+export async function retrainModels(): Promise<RetrainResponse> {
+  return fetchJSON<RetrainResponse>(`${API_BASE}/api/retrain`, { method: "POST" });
+}
+
 // ── Items ───────────────────────────────────────────────────────────────
 
 export async function searchItems(query: string, limit: number = 20, userId?: number): Promise<SearchResponse> {
@@ -60,6 +70,10 @@ export async function searchItems(query: string, limit: number = 20, userId?: nu
 
 export async function getItem(itemIdx: number): Promise<ItemDetail> {
   return fetchJSON<ItemDetail>(`${API_BASE}/api/items/${itemIdx}`);
+}
+
+export async function getSimilarItems(itemIdx: number, limit: number = 10): Promise<SimilarResponse> {
+  return fetchJSON<SimilarResponse>(`${API_BASE}/api/items/${itemIdx}/similar?limit=${limit}`);
 }
 
 // ── Ratings ─────────────────────────────────────────────────────────────

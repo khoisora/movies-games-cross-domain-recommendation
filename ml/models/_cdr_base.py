@@ -93,6 +93,8 @@ def fit_cdr(
             "train_epochs": [f"BOTH:{epochs}"],
             "train_batch_size": batch_size, "eval_batch_size": batch_size,
             "learning_rate": lr, "weight_decay": reg_lambda,
+            # Legacy key used by recbole_cdr logging/utilities
+            "neg_sampling": [{"popularity": 1}],
             # recbole 1.2+ uses train_neg_sample_args (old neg_sampling key is ignored)
             "train_neg_sample_args": {
                 # Popularity-biased negatives improve top-K by training against
@@ -122,7 +124,8 @@ def fit_cdr(
         model = {"DeepAPF": DeepAPF, "BiTGCF": BiTGCF, "CMF": CMF}[model_name](config, dataset)
 
         # Pass valid_data=None to skip per-epoch validation (bench scripts evaluate externally)
-        CrossDomainTrainer(config, model).fit(train_data, None, verbose=False, saved=False)
+        # verbose=True gives per-epoch loss logs from RecBole
+        CrossDomainTrainer(config, model).fit(train_data, None, verbose=True, saved=False)
 
         # Build our_idx → recbole unified ID maps (must merge source + target remaps)
         u_remap = ChainMap(

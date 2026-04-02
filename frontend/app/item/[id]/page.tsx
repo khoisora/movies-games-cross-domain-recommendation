@@ -4,7 +4,7 @@ import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { getItem, getItemGraph, getItemExplanation, submitRating, searchItems } from "@/lib/api";
+import { getItem, getItemGraph, getItemExplanation, submitRating, searchItems, getSimilarItems } from "@/lib/api";
 import type { ItemDetail, GraphResponse, GraphNode, GraphEdge, ExplanationResponse, ItemOut } from "@/types";
 import { ArrowLeft, Star, Home, Info, Network, Tag, Search, X } from "lucide-react";
 
@@ -20,6 +20,8 @@ export default function ItemDetailPage() {
   const [item, setItem] = useState<ItemDetail | null>(null);
   const [graph, setGraph] = useState<GraphResponse | null>(null);
   const [explanation, setExplanation] = useState<ExplanationResponse | null>(null);
+  const [sbertSimilar, setSbertSimilar] = useState<ItemOut[]>([]);
+  const [crossDomainSimilar, setCrossDomainSimilar] = useState<ItemOut[]>([]);
   const [loading, setLoading] = useState(true);
   const [userRating, setUserRating] = useState(0);
   const [ratingMsg, setRatingMsg] = useState("");
@@ -39,6 +41,8 @@ export default function ItemDetailPage() {
   useEffect(() => {
     if (!itemIdx) return;
     setLoading(true);
+    setSbertSimilar([]);
+    setCrossDomainSimilar([]);
     Promise.all([
       getItem(itemIdx).catch(() => null),
       getItemGraph(itemIdx, userId || undefined).catch(() => null),
@@ -53,6 +57,14 @@ export default function ItemDetailPage() {
         if (centerNode?.user_rating) setUserRating(centerNode.user_rating);
       }
     }).finally(() => setLoading(false));
+
+    // Fetch SBERT similar items independently (non-blocking)
+    getSimilarItems(itemIdx, 10)
+      .then((res) => {
+        setSbertSimilar(res.items);
+        setCrossDomainSimilar(res.cross_domain_items ?? []);
+      })
+      .catch(() => {});
   }, [itemIdx, userId]);
 
   const handleRate = async (rating: number) => {
@@ -93,16 +105,6 @@ export default function ItemDetailPage() {
     ? item.tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 10)
     : [];
 
-  // Build similar items list from graph nodes (excluding center and rated)
-  const similarItems = graph
-    ? graph.nodes
-        .filter((n) => n.type === "related")
-        .map((n) => {
-          const edge = graph.edges.find((e) => e.target === n.id || e.source === n.id);
-          return { ...n, similarity: edge?.weight ?? 0 };
-        })
-        .sort((a, b) => b.similarity - a.similarity)
-    : [];
 
   return (
     <div className="min-h-screen pb-16">
@@ -268,50 +270,88 @@ export default function ItemDetailPage() {
         </div>
 
 
-        {/* Similar Items Cards */}
-        {similarItems.length > 0 && (
+        {/* SBERT Semantically Similar Items */}
+        {sbertSimilar.length > 0 && (
           <div className="mt-10">
-            <h2 className="mb-4 text-xl font-bold text-white">Similar Items</h2>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-              {similarItems.map((n) => (
-                <Link key={n.id} href={`/item/${n.id}?user=${userId}`}>
-                  <div className="group overflow-hidden rounded-lg border border-gray-800 bg-[#12121a] transition-all hover:border-indigo-500/50 hover:bg-[#1a1a2e]">
-                    <div className="relative aspect-[3/4] w-full overflow-hidden bg-gray-900">
-                      {n.image_url ? (
-                        <img src={n.image_url} alt={n.label} className="h-full w-full object-cover" />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-4xl text-gray-700">
-                          {n.domain === "movie" ? "🎬" : "🎮"}
-                        </div>
-                      )}
-                      <span className={`absolute left-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                        n.domain === "movie" ? "bg-blue-600/90 text-blue-100" : "bg-purple-600/90 text-purple-100"
-                      }`}>
-                        {n.domain}
-                      </span>
-                      <span className="absolute right-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                        {(n.similarity * 100).toFixed(0)}% match
-                      </span>
-                    </div>
-                    <div className="p-2.5">
-                      <p className="line-clamp-2 text-xs font-semibold text-gray-200 leading-tight">{n.label}</p>
-                      {n.genres && (
-                        <p className="mt-1 line-clamp-1 text-[10px] text-gray-500">{n.genres.slice(0, 50)}</p>
-                      )}
-                      {n.avg_rating != null && (
-                        <div className="mt-1 flex items-center gap-1">
-                          <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                          <span className="text-[10px] text-gray-400">{n.avg_rating.toFixed(1)}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </Link>
-              ))}
+            <div className="mb-4 flex items-center gap-3">
+              <h2 className="text-xl font-bold text-white">Semantically Similar</h2>
+              <span className="rounded-full border border-indigo-800/50 bg-indigo-950/40 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-400">
+                SBERT
+              </span>
             </div>
+            <p className="mb-4 text-xs text-gray-500">
+              Items with similar descriptions, genres, and themes — powered by sentence embeddings
+            </p>
+            <SimilarGrid items={sbertSimilar} userId={userId} />
           </div>
         )}
+
+        {/* Cross-Domain Similar Items */}
+        {crossDomainSimilar.length > 0 && item && (
+          <div className="mt-10">
+            <div className="mb-4 flex items-center gap-3">
+              <h2 className="text-xl font-bold text-white">
+                {item.domain === "movie" ? "🎮 Similar Games" : "🎬 Similar Movies"}
+              </h2>
+              <span className="rounded-full border border-emerald-800/50 bg-emerald-950/40 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-400">
+                Cross-Domain
+              </span>
+            </div>
+            <p className="mb-4 text-xs text-gray-500">
+              {item.domain === "movie"
+                ? "Games with themes and vibes similar to this movie"
+                : "Movies with themes and vibes similar to this game"}
+              {" "}— semantically matched across domains
+            </p>
+            <SimilarGrid items={crossDomainSimilar} userId={userId} />
+          </div>
+        )}
+
       </div>
+    </div>
+  );
+}
+
+/* ── SimilarGrid ──────────────────────────────────────────────── */
+
+function SimilarGrid({ items, userId }: { items: ItemOut[]; userId: number }) {
+  return (
+    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+      {items.map((it) => (
+        <Link key={it.idx} href={`/item/${it.idx}?user=${userId}`}>
+          <div className="group overflow-hidden rounded-lg border border-gray-800 bg-[#12121a] transition-all hover:border-indigo-500/50 hover:bg-[#1a1a2e]">
+            <div className="relative aspect-[3/4] w-full overflow-hidden bg-gray-900">
+              {it.image_url ? (
+                <img src={it.image_url} alt={it.title} className="h-full w-full object-cover" />
+              ) : (
+                <div className="flex h-full items-center justify-center text-4xl text-gray-700">
+                  {it.domain === "movie" ? "🎬" : "🎮"}
+                </div>
+              )}
+              <span className={`absolute left-1.5 top-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                it.domain === "movie" ? "bg-blue-600/90 text-blue-100" : "bg-purple-600/90 text-purple-100"
+              }`}>
+                {it.domain}
+              </span>
+              <span className="absolute right-1.5 top-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                {(it.score * 100).toFixed(0)}% match
+              </span>
+            </div>
+            <div className="p-2.5">
+              <p className="line-clamp-2 text-xs font-semibold text-gray-200 leading-tight">{it.title}</p>
+              {it.genres && (
+                <p className="mt-1 line-clamp-1 text-[10px] text-gray-500">{it.genres.slice(0, 50)}</p>
+              )}
+              {it.avg_rating != null && (
+                <div className="mt-1 flex items-center gap-1">
+                  <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                  <span className="text-[10px] text-gray-400">{it.avg_rating.toFixed(1)}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </Link>
+      ))}
     </div>
   );
 }
