@@ -63,7 +63,7 @@ def main() -> None:
     )
     train_time = time.time() - t0
 
-    metrics = evaluate_cross_domain(ALGO, lambda uid: lgcn.predict(uid), data, n_neg_samples=99)
+    metrics = evaluate_cross_domain(ALGO, lambda uid: lgcn.predict(uid), data)
 
     algo_key = f"lightgcn_{args.domain}"
     save_embedding_artifacts(algo_key, lgcn.get_user_embeddings(), lgcn.get_item_embeddings())

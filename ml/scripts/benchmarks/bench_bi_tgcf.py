@@ -54,7 +54,7 @@ def main() -> None:
     )
     train_time = time.time() - t0
 
-    metrics = evaluate_cross_domain(ALGO, lambda uid: bi_tgcf.predict(uid), data, n_neg_samples=99)
+    metrics = evaluate_cross_domain(ALGO, lambda uid: bi_tgcf.predict(uid), data)
 
     save_embedding_artifacts("bi_tgcf", bi_tgcf.get_user_embeddings(), bi_tgcf.get_item_embeddings())
     save_result(ALGO, metrics, train_time)

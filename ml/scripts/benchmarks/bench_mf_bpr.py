@@ -29,7 +29,7 @@ def main() -> None:
     args = parser.parse_args()
 
     setup_logging()
-    data = load_cross_domain_split(target_domain=args.domain)
+    data = load_cross_domain_split(max_eval_users=None, overlap_min_interactions=0)
     verify_no_leakage(data)
     save_mappings(data)
 

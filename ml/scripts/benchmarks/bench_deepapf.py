@@ -24,7 +24,8 @@ ALGO = "DeepAPF"
 
 def main() -> None:
     setup_logging()
-    data = load_cross_domain_split()
+    data = load_cross_domain_split(max_eval_users=None, overlap_min_interactions=0)
+
     verify_no_leakage(data)
     save_mappings(data)
 
