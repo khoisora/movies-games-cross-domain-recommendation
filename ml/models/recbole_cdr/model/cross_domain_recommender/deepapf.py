@@ -106,7 +106,7 @@ class DeepAPF(CrossDomainRecommender):
             item_embedding = item_embedding.sum(dim=2)
             output = self.sigmoid(self.predict_layer(torch.mul(user_embedding, item_embedding)))
         return output.squeeze(-1)
-    
+
     def target_forward(self, user, item):
         if self.mode == 'overlap_users':
             share_user_embedding = self.share_user_embedding(user)

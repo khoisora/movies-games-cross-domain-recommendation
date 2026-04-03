@@ -134,7 +134,7 @@ class RecommendationService:
                 logger.error("Failed to load %s embeddings: %s", key, e)
     
     # Aliases so the frontend can use legacy names
-    _ALGO_ALIASES = {"emcdr": "deepapf", "mf_als": "mf", "mf_bpr": "mf"}
+    _ALGO_ALIASES = {"mf_als": "mf", "mf_bpr": "mf"}
 
     def get_recommendations(self, user_id: str, algorithm: str = "mf", limit: int = 20) -> List[Dict[str, Any]]:
         """Get recommendations for a user using the specified algorithm."""

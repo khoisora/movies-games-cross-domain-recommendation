@@ -204,16 +204,16 @@ class Evaluator:
         except Exception as e:
             logger.warning("CMF evaluation skipped: %s", e)
 
-        # EMCDR
+        # DeepAPF
         try:
-            from ml.models.emcdr import EMCDR
-            emcdr = EMCDR(0, 0)
-            emcdr.load(config.checkpoint_dir / "emcdr")
-            def emcdr_recommend(uid, top_k, exclude):
-                return emcdr.recommend(uid, top_k=top_k, exclude_items=exclude)
-            results["emcdr"] = self.evaluate_model("EMCDR", emcdr_recommend)
+            from ml.models.deepapf import DeepAPF
+            deepapf = DeepAPF(0, 0)
+            deepapf.load(config.checkpoint_dir / "deepapf")
+            def deepapf_recommend(uid, top_k, exclude):
+                return deepapf.recommend(uid, top_k=top_k, exclude_items=exclude)
+            results["deepapf"] = self.evaluate_model("DeepAPF", deepapf_recommend)
         except Exception as e:
-            logger.warning("EMCDR evaluation skipped: %s", e)
+            logger.warning("DeepAPF evaluation skipped: %s", e)
 
         # Bi-TGCF
         try:

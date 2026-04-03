@@ -31,6 +31,7 @@ for p in (_bench_dir, _root):
         sys.path.insert(0, p)
 
 from benchmark_common import (
+    BENCHMARK_DOMAIN_PAIR_CHOICES,
     load_cross_domain_split,
     verify_no_leakage,
     evaluate_cross_domain,
@@ -38,6 +39,9 @@ from benchmark_common import (
     save_mappings,
     setup_logging,
     DEMO_DIR,
+    DATA_DIR,
+    load_item_records_for_sbert,
+    validate_cross_domain_cli_args,
 )
 from ml.models.sbert_model import SBERTModel
 
@@ -47,25 +51,34 @@ MODEL_NAME = "all-MiniLM-L6-v2"   # 80 MB download, 384-dim, fast on CPU
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=f"{ALGO} benchmark")
-    parser.add_argument("--domain", choices=["game", "movie"], default="game",
-                        help="Target domain to benchmark (default: game)")
+    parser.add_argument(
+        "--domain-pair", choices=BENCHMARK_DOMAIN_PAIR_CHOICES, default="movie_game"
+    )
+    parser.add_argument("--domain", default=None, choices=["game", "movie", "book"])
     args = parser.parse_args()
+    validate_cross_domain_cli_args(args.domain_pair, args.domain)
 
     setup_logging()
-    data = load_cross_domain_split(target_domain=args.domain)
+    data = load_cross_domain_split(
+        target_domain=args.domain,
+        max_eval_users=None,
+        overlap_min_interactions=0,
+        domain_pair=args.domain_pair,
+    )
     verify_no_leakage(data)
     save_mappings(data)
 
-    # Load ALL item metadata from SQLite so SBERT can encode every item
-    from backend.db.database import db_service
-    logger.info("Loading item metadata from SQLite …")
-    items = db_service.get_items(limit=100_000)   # covers both domains (~28 k)
-    logger.info(
-        "Loaded %d items (%d movies, %d games)",
-        len(items),
-        sum(1 for it in items if it.get("domain") == "movie"),
-        sum(1 for it in items if it.get("domain") == "game"),
-    )
+    logger.info("Loading item metadata for SBERT from processed parquet …")
+    try:
+        items = load_item_records_for_sbert(DATA_DIR)
+    except FileNotFoundError:
+        from backend.db.database import db_service
+
+        logger.info("Parquet not found — falling back to SQLite")
+        items = db_service.get_items(limit=100_000)
+    from collections import Counter
+    dom_counts = Counter(str(it.get("domain") or "") for it in items)
+    logger.info("Loaded %d items by domain: %s", len(items), dict(dom_counts))
 
     t0 = time.time()
     logger.info("Starting %s encoding with model '%s' …", ALGO, MODEL_NAME)
@@ -101,12 +114,11 @@ def main() -> None:
     np.save(item_path, model.get_item_embeddings())
     logger.info("Saved sbert_item.npy  shape=%s  → %s", model.get_item_embeddings().shape, item_path)
 
-    save_result(f"{ALGO}_{args.domain}", metrics, total_time)
+    save_result(f"{ALGO}_{data.target_domain}", metrics, total_time, description=f"model={MODEL_NAME}")
 
     print(f"\n=== {ALGO} Results ===")
     print(f"Recall@10   = {metrics.get('recall@10', 0):.4f}")
     print(f"NDCG@10     = {metrics.get('ndcg@10', 0):.4f}")
-    print(f"HitRate@10  = {metrics.get('hit_rate@10', 0):.4f}")
     print(f"Item encoding time: {encode_time:.1f}s  |  Total: {total_time:.1f}s")
 
 

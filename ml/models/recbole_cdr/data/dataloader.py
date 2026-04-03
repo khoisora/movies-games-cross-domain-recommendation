@@ -52,6 +52,10 @@ class OverlapDataloader(AbstractDataLoader):
         self.pr += self.step
         return cur_data
 
+    def collate_fn(self, batch):
+        """Index into dataset using the batch of indices provided by PyTorch's DataLoader."""
+        return self._dataset[batch]
+
 
 class CrossDomainDataloader(AbstractDataLoader):
     """:class:`CrossDomainDataLoader` is a dataloader for training Cross domain algorithms.
@@ -230,6 +234,7 @@ class CrossDomainFullSortEvalDataLoader(FullSortEvalDataLoader):
         self.config = config
         self.logger = getLogger()
         self.dataset = source_dataset
+        self._dataset = source_dataset  # recbole base class uses _dataset in _init_batch_size_and_step
         self.sampler = sampler
         self.batch_size = self.step = self.model = None
         self.shuffle = shuffle

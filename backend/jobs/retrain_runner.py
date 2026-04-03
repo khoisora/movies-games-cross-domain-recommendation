@@ -1,8 +1,8 @@
 """Model retraining job runner.
 
-Orchestrates retraining of the 6 target recommendation algorithms:
+Orchestrates retraining of the 5 target recommendation algorithms:
   Single-domain: MF, NCF/NeuMF, LightGCN
-  Cross-domain:  CMF, EMCDR, Bi-TGCF
+  Cross-domain:  CMF, DeepAPF, Bi-TGCF
 
 Can be triggered by:
 - Cron scheduler
@@ -148,15 +148,14 @@ class RetrainRunner:
                      epochs=config.cmf_epochs, lr=config.cmf_lr, batch_size=4096)
             cmf.save(version_dir / "cmf")
 
-            # 3e. EMCDR
-            from ml.models.emcdr import EMCDR
-            logger.info("Training EMCDR...")
-            emcdr = EMCDR(num_users=num_users, num_items=num_items,
-                           embedding_dim=config.emcdr_embedding_dim, device=self.device)
-            emcdr.fit(train_df, user_to_idx, item_to_idx,
-                       epochs_mf=config.emcdr_epochs_mf, epochs_map=config.emcdr_epochs_map,
-                       lr=config.emcdr_lr, lr_map=config.emcdr_lr_map, batch_size=4096)
-            emcdr.save(version_dir / "emcdr")
+            # 3e. DeepAPF
+            from ml.models.deepapf import DeepAPF
+            logger.info("Training DeepAPF...")
+            deepapf = DeepAPF(num_users=num_users, num_items=num_items,
+                           embedding_dim=config.deepapf_embedding_dim, device=self.device)
+            deepapf.fit(train_df, user_to_idx, item_to_idx,
+                       epochs=config.deepapf_epochs, lr=config.deepapf_lr, batch_size=4096)
+            deepapf.save(version_dir / "deepapf")
 
             # 3f. Bi-TGCF
             from ml.models.bi_tgcf import BiTGCF
@@ -179,7 +178,7 @@ class RetrainRunner:
                 "num_users": num_users,
                 "num_items": num_items,
                 "num_ratings": len(train_df),
-                "algorithms": ["mf", "ncf", "lightgcn", "cmf", "emcdr", "bi_tgcf"],
+                "algorithms": ["mf", "ncf", "lightgcn", "cmf", "deepapf", "bi_tgcf"],
             }
             with open(version_dir / "manifest.json", "w") as f:
                 json.dump(manifest, f, indent=2, default=str)
@@ -220,7 +219,7 @@ class RetrainRunner:
         with open(active_dir / "version.txt", "w") as f:
             f.write(version)
 
-        for name in ["mf", "ncf", "lightgcn", "cmf", "emcdr", "bi_tgcf"]:
+        for name in ["mf", "ncf", "lightgcn", "cmf", "deepapf", "bi_tgcf"]:
             src = version_dir / name
             dst = active_dir / name
             if src.exists():

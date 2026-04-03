@@ -48,9 +48,12 @@ class BiTGCFWrapper:
             "embedding_size": self.embedding_dim,
             "n_layers": 3,
             "reg_weight": reg_lambda,
-            "lambda_source": 0.7,
-            "lambda_target": 0.7,
-            "drop_rate": 0.05,
+            # BiTGCF already applies model-level reg_weight; disable optimizer decay
+            # to avoid double regularization.
+            "weight_decay": 0.0,
+            "lambda_source": 0.5,
+            "lambda_target": 0.4,
+            "drop_rate": 0.15,
             "connect_way": "mean",
         }
         if model_hyperparams:

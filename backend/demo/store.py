@@ -98,14 +98,6 @@ class DemoStore:
             self.ncf_item = np.load(DEMO_DIR / "ncf_item.npy")
             logger.info("Loaded NCF/NeuMF embeddings")
 
-        # EMCDR embeddings (optional — cross-domain)
-        self.emcdr_user: Optional[np.ndarray] = None
-        self.emcdr_item: Optional[np.ndarray] = None
-        if (DEMO_DIR / "emcdr_user.npy").exists():
-            self.emcdr_user = np.load(DEMO_DIR / "emcdr_user.npy")
-            self.emcdr_item = np.load(DEMO_DIR / "emcdr_item.npy")
-            logger.info("Loaded EMCDR embeddings")
-
         # Bi-TGCF embeddings (optional — cross-domain)
         self.bi_tgcf_user: Optional[np.ndarray] = None
         self.bi_tgcf_item: Optional[np.ndarray] = None
@@ -139,10 +131,10 @@ class DemoStore:
         # Count how many algo embeddings are available
         algo_count = sum(1 for arr in [
             self.lgcn_user, self.mf_user, self.cmf_user,
-            self.ncf_user, self.emcdr_user, self.bi_tgcf_user,
+            self.ncf_user, self.bi_tgcf_user,
         ] if arr is not None)
         logger.info(
-            "Demo store loaded: %d users, %d items, %d/6 algo embeddings, content=%s",
+            "Demo store loaded: %d users, %d items, %d/5 algo embeddings, content=%s",
             self.num_users, self.num_items, algo_count, self.content_emb.shape,
         )
 

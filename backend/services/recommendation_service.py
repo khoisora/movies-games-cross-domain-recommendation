@@ -56,7 +56,7 @@ class RecommendationService:
     
     def _load_embeddings(self):
         """Load trained model embeddings."""
-        models = ['mf', 'ncf', 'lightgcn', 'cmf', 'emcdr']
+        models = ['mf', 'ncf', 'lightgcn', 'cmf', 'deepapf', 'bi_tgcf']
         
         for model in models:
             try:

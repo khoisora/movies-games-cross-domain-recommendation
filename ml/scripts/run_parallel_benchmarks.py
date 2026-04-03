@@ -27,10 +27,6 @@ if not VENV_PYTHON.exists():
 # Model registry
 # ---------------------------------------------------------------------------
 SINGLE_DOMAIN_MODELS = {
-    "MF Explicit": {
-        "script": "bench_mf_explicit.py",
-        "type": "single",
-    },
     "MF BPR": {
         "script": "bench_mf_bpr.py",
         "type": "single",
@@ -41,10 +37,6 @@ SINGLE_DOMAIN_MODELS = {
     },
     "NCF": {
         "script": "bench_ncf.py",
-        "type": "single",
-    },
-    "DeepFM": {
-        "script": "bench_deepfm.py",
         "type": "single",
     },
 }
@@ -89,7 +81,7 @@ def run_benchmark(model_name, config):
             env=env,
             capture_output=True,
             text=True,
-            timeout=1800,  # 30 min timeout
+            timeout=5400,  # 90 min timeout
         )
 
         elapsed = time.time() - start_time

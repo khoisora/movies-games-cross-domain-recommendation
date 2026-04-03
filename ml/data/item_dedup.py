@@ -135,6 +135,12 @@ def deduplicate_dataset(
     Returns:
         (deduped_ratings, deduped_items_df)
     """
+    rating_counts = ratings.groupby("item_id").size().to_dict()
+    items_df = items_df.copy()
+    items_df["rating_count"] = (
+        items_df["external_id"].map(rating_counts).fillna(0).astype(int)
+    )
+
     ext_id_remap, deduped_items = build_dedup_mapping(items_df)
     deduped_ratings = remap_ratings(ratings, ext_id_remap)
 

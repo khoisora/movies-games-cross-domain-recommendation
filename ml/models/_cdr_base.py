@@ -87,12 +87,14 @@ def fit_cdr(
             "val_interval": {"rating": f"[{positive_threshold},inf)"},
             "drop_filter_field": True,
         }
+        weight_decay = extra_params.pop("weight_decay", reg_lambda)
         config = CDRConfig(model=model_name, config_dict={
             "model": model_name,
             "data_path": tmpdir,
-            "train_epochs": [f"BOTH:{epochs}"],
+            "train_epochs": extra_params.pop("train_epochs", [f"BOTH:{epochs}"]),
             "train_batch_size": batch_size, "eval_batch_size": batch_size,
-            "learning_rate": lr, "weight_decay": reg_lambda,
+            "overlap_batch_size": batch_size,
+            "learning_rate": lr, "weight_decay": weight_decay,
             # Legacy key used by recbole_cdr logging/utilities
             "neg_sampling": [{"popularity": 1}],
             # recbole 1.2+ uses train_neg_sample_args (old neg_sampling key is ignored)
@@ -105,8 +107,10 @@ def fit_cdr(
             },
             "user_link_file_path": None, "item_link_file_path": None,
             # Minimal eval config (only used if validation is enabled)
-            "eval_args": {"split": {"RS": [0.99, 0.005, 0.005]}, "order": "RO",
-                          "group_by": "user", "mode": "full"},
+            "eval_args": {"split": {"RS": [0.99, 0.005, 0.005]},
+                          "split_valid": {"RS": [0.99, 0.01]},
+                          "order": "RO", "group_by": "user",
+                          "mode": {"valid": "full", "test": "full"}},
             "metrics": ["Recall"], "topk": [10], "valid_metric": "Recall@10",
             "numerical_features": [], "worker": 0,
             "enable_amp": False, "enable_scaler": False,
@@ -120,8 +124,8 @@ def fit_cdr(
         dataset = create_dataset(config)
         train_data, _, _ = data_preparation(config, dataset)
 
-        from recbole_cdr.model.cross_domain_recommender import DeepAPF, BiTGCF, CMF
-        model = {"DeepAPF": DeepAPF, "BiTGCF": BiTGCF, "CMF": CMF}[model_name](config, dataset)
+        from recbole_cdr.model.cross_domain_recommender import DeepAPF, BiTGCF, CMF, EMCDR
+        model = {"DeepAPF": DeepAPF, "BiTGCF": BiTGCF, "CMF": CMF, "EMCDR": EMCDR}[model_name](config, dataset)
 
         # Pass valid_data=None to skip per-epoch validation (bench scripts evaluate externally)
         # verbose=True gives per-epoch loss logs from RecBole

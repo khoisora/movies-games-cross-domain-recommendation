@@ -47,7 +47,9 @@ class CMF:
             "CMF",
             {
                 "embedding_size": self.embedding_dim,
-                "alpha": 0.7, "lambda": 0.01, "gamma": 0.01,
+                # alpha=0.3: 30% source (movie) / 70% target (game) loss weight.
+                # Giving more gradient to the target domain improves game ranking.
+                "alpha": 0.3, "lambda": 0.001, "gamma": 0.001,
             },
             ratings, user_to_idx, item_to_idx,
             epochs, lr, reg_lambda, batch_size, positive_threshold,

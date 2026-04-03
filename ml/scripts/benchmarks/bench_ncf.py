@@ -15,24 +15,38 @@ for p in (_bench_dir, _root):
         sys.path.insert(0, p)
 
 from benchmark_common import (
+    BENCHMARK_DOMAIN_PAIR_CHOICES,
     load_cross_domain_split, verify_no_leakage, evaluate_cross_domain,
     save_embedding_artifacts, save_result, save_mappings, setup_logging,
+    validate_cross_domain_cli_args,
 )
 from ml.models.ncf import NCF
 
 ALGO = "NCF"
+DESCRIPTION = (
+    "data: genre filter + domain k-core (movie u≥10/i≥20, game u≥5/i≥10) + overlap-user items; "
+    "emb=64, epochs=50, lr=0.001, reg=0.001, batch=4096"
+)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=f"{ALGO} benchmark")
-    parser.add_argument("--domain", choices=["game", "movie"], default="game",
-                        help="Target domain to benchmark (default: game)")
+    parser.add_argument(
+        "--domain-pair", choices=BENCHMARK_DOMAIN_PAIR_CHOICES, default="movie_game"
+    )
+    parser.add_argument("--domain", default=None, choices=["game", "movie", "book"])
     parser.add_argument("--epochs", type=int, default=50,
                         help="Training epochs for NeuMF (default: 50)")
     args = parser.parse_args()
+    validate_cross_domain_cli_args(args.domain_pair, args.domain)
 
     setup_logging()
-    data = load_cross_domain_split(target_domain=args.domain, max_eval_users=None, overlap_min_interactions=0)
+    data = load_cross_domain_split(
+        target_domain=args.domain,
+        max_eval_users=None,
+        overlap_min_interactions=0,
+        domain_pair=args.domain_pair,
+    )
     verify_no_leakage(data)
     save_mappings(data)
 
@@ -41,7 +55,7 @@ def main() -> None:
     device = "cpu"
 
     t0 = time.time()
-    logger.info("Starting %s [domain=%s] training for %d epochs...", ALGO, args.domain, args.epochs)
+    logger.info("Starting %s [domain=%s] training for %d epochs...", ALGO, data.target_domain, args.epochs)
 
     ncf = NCF(num_users, num_items, embedding_dim=64, device=device)
     ncf.fit(train_df, data.user_to_idx, data.item_to_idx,
@@ -60,13 +74,13 @@ def main() -> None:
 
     metrics = evaluate_cross_domain(ALGO, _predict_target_only, data)
 
-    algo_key = f"ncf_{args.domain}"
+    algo_key = f"ncf_{data.target_domain}"
     save_embedding_artifacts(algo_key, ncf.get_user_embeddings(), ncf.get_item_embeddings())
-    save_result(f"{ALGO}_{args.domain}", metrics, train_time)
+
+    save_result(f"{ALGO}_{data.target_domain}", metrics, train_time, description=DESCRIPTION)
 
     print(f"Recall@10={metrics.get('recall@10', 0):.4f}")
     print(f"NDCG@10={metrics.get('ndcg@10', 0):.4f}")
-    print(f"HitRate@10={metrics.get('hit_rate@10', 0):.4f}")
 
 
 if __name__ == "__main__":

@@ -7,8 +7,7 @@ Produces up to 6 recommendation rows (one per algorithm):
     3. LightGCN — Graph Convolution on user-item graph (long-term)
   Cross-domain path:
     4. CMF  — Collective MF (shared users across domains)
-    5. EMCDR — Embedding & Mapping cross-domain transfer
-    6. Bi-TGCF — Bi-directional Transfer Graph CF
+    5. Bi-TGCF — Bi-directional Transfer Graph CF
 """
 
 from __future__ import annotations
@@ -136,16 +135,6 @@ _ALGO_ROWS = [
         "has_bias": False,
         "icon": "🔗",
         "reason": "Recommended by Collective MF",
-    },
-    {
-        "key": "emcdr",
-        "title": "EMCDR (Cross-Domain Mapping)",
-        "subtitle": "Maps your movie taste to games and vice-versa via learned transfer functions",
-        "user_attr": "emcdr_user",
-        "item_attr": "emcdr_item",
-        "has_bias": False,
-        "icon": "🌉",
-        "reason": "Recommended by EMCDR cross-domain transfer",
     },
     {
         "key": "bi_tgcf",

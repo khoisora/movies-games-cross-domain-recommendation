@@ -1,4 +1,4 @@
-"""Recommendation evaluation metrics using scikit-learn.
+"""Recommendation evaluation metrics.
 
 Implements standard information retrieval metrics for recommender
 system evaluation:
@@ -13,7 +13,6 @@ import logging
 from typing import Optional
 
 import numpy as np
-from sklearn.metrics import recall_score
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +22,7 @@ def recall_at_k(
     relevant: set[int],
     k: int,
 ) -> float:
-    """Compute Recall@K using scikit-learn.
+    """Compute Recall@K.
 
     Fraction of relevant items that appear in the top-K recommendations.
 
@@ -37,15 +36,8 @@ def recall_at_k(
     """
     if not relevant:
         return 0.0
-    
-    top_k = recommended[:k]
-    y_true = [1 if item in relevant else 0 for item in top_k]
-    y_pred = [1] * len(top_k)  # All recommendations are "predicted positive"
-    
-    if not y_true or sum(y_true) == 0:
-        return 0.0
-    
-    return recall_score(y_true, y_pred, zero_division=0)
+    hits = len(set(recommended[:k]) & relevant)
+    return hits / len(relevant)
 
 
 def hit_rate_at_k(
@@ -122,8 +114,9 @@ def compute_all_metrics(
     results = {}
     for k in k_values:
         results[f"recall@{k}"] = recall_at_k(recommended, relevant, k)
-        results[f"hit_rate@{k}"] = hit_rate_at_k(recommended, relevant, k)
         results[f"ndcg@{k}"] = ndcg_at_k(recommended, relevant, k)
+        # HitRate@K == Recall@K when each user has exactly 1 test item (leave-last-out),
+        # so we omit it to avoid redundancy.
 
     return results
 

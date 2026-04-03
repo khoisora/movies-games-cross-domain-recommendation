@@ -42,7 +42,7 @@ class DeepAPF:
         t0 = time.time()
         self._model, self._rb_users, self._rb_items = fit_cdr(
             "DeepAPF",
-            {"embedding_size": self.embedding_dim, "beta": 0.7},  # Higher beta = more target emphasis
+            {"embedding_size": self.embedding_dim, "beta": 0.5},  # Balanced: sparse target users need more source signal
             ratings, user_to_idx, item_to_idx,
             epochs, lr, reg_lambda, batch_size, positive_threshold,
             source_domain=source_domain, target_domain=target_domain,
@@ -93,9 +93,7 @@ class DeepAPF:
             )  # (N, 2)
 
             user_emb = alpha[:, 0:1] * share_u + alpha[:, 1:2] * target_u  # (N, E)
-            scores = self._model.sigmoid(
-                self._model.predict_layer(user_emb * item_e)
-            ).squeeze(-1).cpu().numpy()  # (N,)
+            scores = self._model.predict_layer(user_emb * item_e).squeeze(-1).cpu().numpy()  # (N,) raw logits
 
         scores = scores.astype(np.float64)
         scores[~valid] = -np.inf

@@ -15,22 +15,39 @@ for p in (_bench_dir, _root):
         sys.path.insert(0, p)
 
 from benchmark_common import (
+    BENCHMARK_DOMAIN_PAIR_CHOICES,
     load_cross_domain_split, verify_no_leakage, evaluate_cross_domain,
+    evaluate_validation,
     save_embedding_artifacts, save_result, save_mappings, setup_logging,
+    validate_cross_domain_cli_args,
 )
 from ml.models.lightgcn import LightGCN
 
 ALGO = "LightGCN"
+DESCRIPTION = (
+    "data: genre filter + domain k-core (movie u≥10/i≥20, game u≥5/i≥10) + overlap-user items; "
+    "emb=96, layers=3, epochs=80 (early-stop patience=5), lr=0.001, reg=0.001, "
+    "dropout=0.1, neg=popularity α=0.75, batch=4096"
+)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=f"{ALGO} benchmark")
-    parser.add_argument("--domain", choices=["game", "movie"], default="game",
-                        help="Target domain to benchmark (default: game)")
+    parser.add_argument(
+        "--domain-pair", choices=BENCHMARK_DOMAIN_PAIR_CHOICES, default="movie_game"
+    )
+    parser.add_argument("--domain", default=None, choices=["game", "movie", "book"],
+                        help="Target domain (default: game for movie_game, movie for movie_book)")
     args = parser.parse_args()
+    validate_cross_domain_cli_args(args.domain_pair, args.domain)
 
     setup_logging()
-    data = load_cross_domain_split(target_domain=args.domain, max_eval_users=None, overlap_min_interactions=0)
+    data = load_cross_domain_split(
+        target_domain=args.domain,
+        max_eval_users=None,
+        overlap_min_interactions=0,
+        domain_pair=args.domain_pair,
+    )
     verify_no_leakage(data)
     save_mappings(data)
 
@@ -39,14 +56,14 @@ def main() -> None:
     device = "cpu"
 
     def val_ndcg(model: LightGCN) -> float:
-        val_metrics = evaluate_cross_domain(
+        val_metrics = evaluate_validation(
             "LightGCN-val", lambda uid: model.predict(uid), data
         )
         return val_metrics.get("ndcg@10", 0.0)
 
     t0 = time.time()
     logger.info("Starting %s [domain=%s] training for up to 80 epochs with early stopping...",
-                ALGO, args.domain)
+                ALGO, data.target_domain)
 
     lgcn = LightGCN(
         num_users, num_items,
@@ -54,7 +71,7 @@ def main() -> None:
     )
     lgcn.fit(
         train_df, data.user_to_idx, data.item_to_idx,
-        epochs=80, lr=0.001, reg_lambda=0.001,
+        epochs=40, lr=0.001, reg_lambda=0.001,
         batch_size=4096, early_stopping_patience=5,
         val_metric_fn=val_ndcg, val_every=3,
         neg_sampling="popularity",
@@ -65,13 +82,13 @@ def main() -> None:
 
     metrics = evaluate_cross_domain(ALGO, lambda uid: lgcn.predict(uid), data)
 
-    algo_key = f"lightgcn_{args.domain}"
+    algo_key = f"lightgcn_{data.target_domain}"
     save_embedding_artifacts(algo_key, lgcn.get_user_embeddings(), lgcn.get_item_embeddings())
-    save_result(f"{ALGO}_{args.domain}", metrics, train_time)
+
+    save_result(f"{ALGO}_{data.target_domain}", metrics, train_time, description=DESCRIPTION)
 
     print(f"Recall@10={metrics.get('recall@10', 0):.4f}")
     print(f"NDCG@10={metrics.get('ndcg@10', 0):.4f}")
-    print(f"HitRate@10={metrics.get('hit_rate@10', 0):.4f}")
 
 
 if __name__ == "__main__":

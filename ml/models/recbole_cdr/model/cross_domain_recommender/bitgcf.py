@@ -28,26 +28,21 @@ class BiTGCF(CrossDomainRecommender):
         We extend the basic BiTGCF model in a symmetrical way to support those datasets that have overlapped items.
 
     """
-    input_type = InputType.POINTWISE
+    input_type = InputType.PAIRWISE
 
     def __init__(self, config, dataset):
         super(BiTGCF, self).__init__(config, dataset)
 
-        # load dataset info
-        self.SOURCE_LABEL = dataset.source_domain_dataset.label_field
-        self.TARGET_LABEL = dataset.target_domain_dataset.label_field
-
         # load parameters info
         self.device = config['device']
 
-        # load parameters info
-        self.latent_dim = config['embedding_size']  # int type:the embedding size of lightGCN
-        self.n_layers = config['n_layers']  # int type:the layer num of lightGCN
-        self.reg_weight = config['reg_weight']  # float32 type: the weight decay for l2 normalization
-        self.domain_lambda_source = config['lambda_source']  # float32 type: the weight of source embedding in transfer function
-        self.domain_lambda_target = config['lambda_target']  # float32 type: the weight of target embedding in transfer function
-        self.drop_rate = config['drop_rate']  # float32 type: the dropout rate
-        self.connect_way = config['connect_way']  # str type: the connect way for all layers
+        self.latent_dim = config['embedding_size']
+        self.n_layers = config['n_layers']
+        self.reg_weight = config['reg_weight']
+        self.domain_lambda_source = config['lambda_source']
+        self.domain_lambda_target = config['lambda_target']
+        self.drop_rate = config['drop_rate']
+        self.connect_way = config['connect_way']
 
         # define layers and loss
         self.source_user_embedding = torch.nn.Embedding(num_embeddings=self.total_num_users, embedding_dim=self.latent_dim)
@@ -64,8 +59,6 @@ class BiTGCF(CrossDomainRecommender):
             self.target_item_embedding.weight[self.target_num_items:].fill_(0)
 
         self.dropout = nn.Dropout(p=self.drop_rate)
-        self.loss = nn.BCELoss()
-        self.sigmoid = nn.Sigmoid()
         self.reg_loss = EmbLoss()
 
         # generate intermediate data
@@ -183,12 +176,16 @@ class BiTGCF(CrossDomainRecommender):
             source_all_embeddings = self.graph_layer(source_norm_adj_matrix, source_all_embeddings)
             target_all_embeddings = self.graph_layer(target_norm_adj_matrix, target_all_embeddings)
 
+            # L2-normalize BEFORE transfer so both domains are on the same
+            # scale — prevents the larger domain (movies) from dominating the
+            # weighted average in the transfer layer.
+            source_all_embeddings = nn.functional.normalize(source_all_embeddings, p=2, dim=1)
+            target_all_embeddings = nn.functional.normalize(target_all_embeddings, p=2, dim=1)
+
             source_all_embeddings, target_all_embeddings = self.transfer_layer(source_all_embeddings, target_all_embeddings)
 
-            source_norm_embeddings = nn.functional.normalize(source_all_embeddings, p=2, dim=1)
-            target_norm_embeddings = nn.functional.normalize(target_all_embeddings, p=2, dim=1)
-            source_embeddings_list.append(source_norm_embeddings)
-            target_embeddings_list.append(target_norm_embeddings)
+            source_embeddings_list.append(source_all_embeddings)
+            target_embeddings_list.append(target_all_embeddings)
 
         if self.connect_way == 'concat':
             source_lightgcn_all_embeddings = torch.cat(source_embeddings_list, 1)
@@ -206,47 +203,56 @@ class BiTGCF(CrossDomainRecommender):
 
         return source_user_all_embeddings, source_item_all_embeddings, target_user_all_embeddings, target_item_all_embeddings
 
+    @staticmethod
+    def _bpr_loss(pos_scores, neg_scores):
+        return -torch.log(torch.sigmoid(pos_scores - neg_scores) + 1e-10).mean()
+
     def calculate_loss(self, interaction):
         self.init_restore_e()
         source_user_all_embeddings, source_item_all_embeddings, target_user_all_embeddings, target_item_all_embeddings = self.forward()
 
         losses = []
 
+        # ── Source domain BPR ────────────────────────────────────────────
         source_user = interaction[self.SOURCE_USER_ID]
-        source_item = interaction[self.SOURCE_ITEM_ID]
-        source_label = interaction[self.SOURCE_LABEL]
+        source_pos_item = interaction[self.SOURCE_ITEM_ID]
+        source_neg_item = interaction[self.SOURCE_NEG_ITEM_ID]
 
-        target_user = interaction[self.TARGET_USER_ID]
-        target_item = interaction[self.TARGET_ITEM_ID]
-        target_label = interaction[self.TARGET_LABEL]
+        source_u = source_user_all_embeddings[source_user]
+        source_pos_i = source_item_all_embeddings[source_pos_item]
+        source_neg_i = source_item_all_embeddings[source_neg_item]
 
-        source_u_embeddings = source_user_all_embeddings[source_user]
-        source_i_embeddings = source_item_all_embeddings[source_item]
-        target_u_embeddings = target_user_all_embeddings[target_user]
-        target_i_embeddings = target_item_all_embeddings[target_item]
+        source_pos_scores = torch.mul(source_u, source_pos_i).sum(dim=1)
+        source_neg_scores = torch.mul(source_u, source_neg_i).sum(dim=1)
+        source_bpr_loss = self._bpr_loss(source_pos_scores, source_neg_scores)
 
-        # calculate BCE Loss in source domain
-        source_output = self.sigmoid(torch.mul(source_u_embeddings, source_i_embeddings).sum(dim=1))
-        source_bce_loss = self.loss(source_output, source_label)
+        u_ego = self.source_user_embedding(source_user)
+        pos_ego = self.source_item_embedding(source_pos_item)
+        neg_ego = self.source_item_embedding(source_neg_item)
+        source_reg_loss = self.reg_loss(u_ego, pos_ego, neg_ego)
 
-        # calculate Reg Loss in source domain
-        u_ego_embeddings = self.source_user_embedding(source_user)
-        i_ego_embeddings = self.source_item_embedding(source_item)
-        source_reg_loss = self.reg_loss(u_ego_embeddings, i_ego_embeddings)
-
-        source_loss = source_bce_loss + self.reg_weight * source_reg_loss
+        source_loss = source_bpr_loss + self.reg_weight * source_reg_loss
         losses.append(source_loss)
 
-        # calculate BCE Loss in target domain
-        target_output = self.sigmoid(torch.mul(target_u_embeddings, target_i_embeddings).sum(dim=1))
-        target_bce_loss = self.loss(target_output, target_label)
+        # ── Target domain BPR ────────────────────────────────────────────
+        target_user = interaction[self.TARGET_USER_ID]
+        target_pos_item = interaction[self.TARGET_ITEM_ID]
+        target_neg_item = interaction[self.TARGET_NEG_ITEM_ID]
 
-        # calculate Reg Loss in target domain
-        u_ego_embeddings = self.target_user_embedding(target_user)
-        i_ego_embeddings = self.target_item_embedding(target_item)
-        target_reg_loss = self.reg_loss(u_ego_embeddings, i_ego_embeddings)
+        target_u = target_user_all_embeddings[target_user]
+        target_pos_i = target_item_all_embeddings[target_pos_item]
+        target_neg_i = target_item_all_embeddings[target_neg_item]
 
-        target_loss = target_bce_loss + self.reg_weight * target_reg_loss
+        target_pos_scores = torch.mul(target_u, target_pos_i).sum(dim=1)
+        target_neg_scores = torch.mul(target_u, target_neg_i).sum(dim=1)
+        target_bpr_loss = self._bpr_loss(target_pos_scores, target_neg_scores)
+
+        u_ego = self.target_user_embedding(target_user)
+        pos_ego = self.target_item_embedding(target_pos_item)
+        neg_ego = self.target_item_embedding(target_neg_item)
+        target_reg_loss = self.reg_loss(u_ego, pos_ego, neg_ego)
+
+        target_loss = target_bpr_loss + self.reg_weight * target_reg_loss
         losses.append(target_loss)
 
         return tuple(losses)

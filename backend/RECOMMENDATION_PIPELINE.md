@@ -113,7 +113,7 @@ RecommendationService.get_recommendations(user_id: str, algorithm: str = "mf", l
 Flow:
 
 1. **Algorithm resolution**:
-   - Normalizes aliases: `mf_bpr` → `mf`, `emcdr` → `deepapf`.
+   - Normalizes aliases: `mf_bpr` → `mf`.
 2. **Mapping selection**:
    - If `algorithm` in `{"cmf", "deepapf", "bi_tgcf"}` → use **cross-domain** mappings:
      - `user_to_idx = cd_user_to_idx`, `idx_to_item = cd_idx_to_item`.

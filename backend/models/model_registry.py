@@ -19,7 +19,7 @@ class ModelVersion(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     model_type: Mapped[str] = mapped_column(
         String(50), nullable=False,
-        comment="mf, ncf, lightgcn, cmf, emcdr, bi_tgcf",
+        comment="mf, ncf, lightgcn, cmf, deepapf, bi_tgcf",
     )
     version: Mapped[str] = mapped_column(String(100), nullable=False)
     artifact_path: Mapped[str] = mapped_column(String(1024), nullable=False)
