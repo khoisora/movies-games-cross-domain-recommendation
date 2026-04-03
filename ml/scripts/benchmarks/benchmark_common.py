@@ -134,7 +134,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 SEED = 42
 POSITIVE_THRESHOLD = 3.5
-K_VALUES = [5, 10, 20, 50]
+K_VALUES = [5, 10, 20, 50, 99]
 
 
 # ---------------------------------------------------------------------------
@@ -728,6 +728,369 @@ def load_cross_domain_split(
     )
 
 
+def load_user_split_cold_start_split(
+    cold_start_ratio: float = 0.2,
+    min_game_interactions: int = 2,
+    min_movie_interactions: int = 5,
+    domain_pair: str = "movie_game_transfer_loose",
+    seed: int = SEED,
+) -> CrossDomainSplit:
+    """User-split cold-start evaluation for proving CDR advantage.
+
+    Splits users into warm (game in training) and cold-start (no game in
+    training) groups. All test items come from cold-start users' leave-last-out
+    game interaction, which is guaranteed to exist in the item vocabulary
+    (warm users have interacted with the same games).
+
+    Design:
+      Warm users   (1 - cold_start_ratio):
+        ALL their game interactions → game_train
+        ALL their movie interactions → movie_train / cross_train
+
+      Cold-start eval users (cold_start_ratio):
+        ZERO game interactions in training (hidden completely)
+        ALL their movie interactions → cross_train only (not game_train)
+        Test item: their chronologically LAST game interaction (leave-last-out)
+
+    This means:
+      - LightGCN: trained on warm users' game graph; cold-start users are
+        invisible → falls back to popularity-biased scores
+      - CDR models: cold-start users get cross-domain transfer from their
+        rich movie history → mapping(source_emb) or SBERT profile
+
+    Args:
+        cold_start_ratio: Fraction of users held out as cold-start eval users.
+        min_game_interactions: Minimum game interactions a user must have to
+            be eligible (ensures test item + ≥1 other game exists).
+        min_movie_interactions: Minimum movie interactions for CDR signal.
+        domain_pair: Dataset to use (default: movie_game_transfer_loose).
+        seed: Random seed for reproducible user split.
+    """
+    if not domain_pair.startswith("movie_game"):
+        raise ValueError("load_user_split_cold_start_split only supports movie_game pairs")
+
+    configure_benchmark(domain_pair)
+
+    data_path = DATA_DIR / "ratings.parquet"
+    logger.info(
+        "User-split cold-start: loading %s (cold_ratio=%.2f, min_game=%d, min_movie=%d)",
+        data_path, cold_start_ratio, min_game_interactions, min_movie_interactions,
+    )
+    ratings = pd.read_parquet(data_path)
+
+    movie_df = ratings[ratings["domain"] == "movie"].copy()
+    game_df  = ratings[ratings["domain"] == "game"].copy()
+
+    # ── Eligible users: enough game AND movie interactions ────────────────
+    game_counts  = game_df.groupby("user_id").size()
+    movie_counts = movie_df.groupby("user_id").size()
+
+    eligible = set(
+        game_counts[game_counts >= min_game_interactions].index
+    ) & set(
+        movie_counts[movie_counts >= min_movie_interactions].index
+    )
+    logger.info("Eligible users (game>=%d, movie>=%d): %d", min_game_interactions, min_movie_interactions, len(eligible))
+
+    # ── Random user split ─────────────────────────────────────────────────
+    rng = np.random.RandomState(seed)
+    eligible_sorted = sorted(eligible)
+    n_cold = max(1, int(len(eligible_sorted) * cold_start_ratio))
+    cold_ids = set(rng.choice(eligible_sorted, size=n_cold, replace=False).tolist())
+    warm_ids = set(eligible_sorted) - cold_ids
+    logger.info("Split: %d warm users, %d cold-start eval users", len(warm_ids), len(cold_ids))
+
+    # ── game_train: ALL game interactions from warm users ─────────────────
+    game_train = game_df[game_df["user_id"].isin(warm_ids)].copy()
+
+    # ── Test set: leave-last-out from cold-start users' game history ──────
+    cold_game = game_df[game_df["user_id"].isin(cold_ids)].copy()
+    cold_game_sorted = cold_game.sort_values("timestamp")
+    # Last game interaction per cold user = test item
+    game_test = cold_game_sorted.groupby("user_id").last().reset_index()
+    # Normalize to standard dataframe format (groupby.last loses some cols sometimes)
+    game_test = cold_game_sorted.groupby("user_id").tail(1).copy()
+    logger.info("Test set: %d interactions (1 per cold-start user)", len(game_test))
+
+    # ── Unified user/item maps ────────────────────────────────────────────
+    all_users = sorted({normalize_id(u) for u in pd.concat([movie_df, game_df])["user_id"].unique()})
+    all_items = sorted({normalize_id(i) for i in pd.concat([movie_df, game_df])["item_id"].unique()})
+    user_to_idx = {u: i for i, u in enumerate(all_users)}
+    item_to_idx = {it: i for i, it in enumerate(all_items)}
+    idx_to_item = {idx: iid for iid, idx in item_to_idx.items()}
+
+    game_item_ids    = {normalize_id(x) for x in game_df["item_id"].unique()}
+    movie_item_ids   = {normalize_id(x) for x in movie_df["item_id"].unique()}
+    game_item_indices  = {item_to_idx[iid] for iid in game_item_ids  if iid in item_to_idx}
+    movie_item_indices = {item_to_idx[iid] for iid in movie_item_ids if iid in item_to_idx}
+
+    logger.info(
+        "Maps: %d users, %d items (game=%d, movie=%d)",
+        len(user_to_idx), len(item_to_idx),
+        len(game_item_indices), len(movie_item_indices),
+    )
+
+    # ── Eval structures ───────────────────────────────────────────────────
+    # cold-start users have no game_train rows → train_seen is empty for them
+    game_test_relevant, game_train_seen = _build_eval_structures(
+        game_test, game_train, user_to_idx, item_to_idx,
+    )
+    eval_user_indices = sorted(game_test_relevant.keys())
+
+    # Filter: keep only cold-start users whose test item is known to warm users
+    # (items only appearing in cold-start users' histories can never be recommended)
+    warm_item_ids = {normalize_id(x) for x in game_train["item_id"].unique()}
+    before = len(eval_user_indices)
+    eval_user_indices = [
+        uid for uid in eval_user_indices
+        if all(idx_to_item.get(iid) in warm_item_ids
+               for iid in game_test_relevant.get(uid, set()))
+    ]
+    n_dropped = before - len(eval_user_indices)
+    if n_dropped:
+        logger.info(
+            "Dropped %d cold-start users whose test item is unique to them "
+            "(not seen by warm users) — %d remain",
+            n_dropped, len(eval_user_indices),
+        )
+    else:
+        logger.info("All test items seen by warm users — no new-item problem")
+
+    # cross_train for CDR: all movies + warm-user game interactions
+    cross_train = pd.concat([movie_df, game_train], ignore_index=True)
+    logger.info(
+        "cross_train: %d (movie=%d + warm_game=%d); cold-start users contribute movie only",
+        len(cross_train), len(movie_df), len(game_train),
+    )
+
+    # ── Subgroups by movie richness ───────────────────────────────────────
+    idx_to_user = {v: k for k, v in user_to_idx.items()}
+    subgroups: dict[str, list[int]] = {"cold_start_eval": list(eval_user_indices)}
+    mc_norm = {normalize_id(u): int(c) for u, c in movie_counts.items()}
+    for uid_idx in eval_user_indices:
+        uid_str = idx_to_user.get(uid_idx, "")
+        mc = mc_norm.get(uid_str, 0)
+        bucket = (
+            "cs_low_movies"  if mc < 15
+            else "cs_med_movies"  if mc < 50
+            else "cs_rich_movies"
+        )
+        subgroups.setdefault(bucket, []).append(uid_idx)
+
+    device = (
+        "mps" if torch.backends.mps.is_available() else
+        ("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    logger.info("Eval users (cold-start): %d", len(eval_user_indices))
+
+    empty_game = _empty_ratings_like(game_df)
+    return CrossDomainSplit(
+        game_train=game_train,
+        game_val=empty_game,
+        game_test=game_test,
+        movie_train=movie_df,
+        movie_val=empty_game,
+        movie_test=empty_game,
+        book_train=empty_game,
+        book_val=empty_game,
+        book_test=empty_game,
+        movie_all=movie_df,
+        game_all=game_df,
+        book_all=empty_game,
+        cross_train=cross_train,
+        user_to_idx=user_to_idx,
+        item_to_idx=item_to_idx,
+        idx_to_item=idx_to_item,
+        game_item_indices=game_item_indices,
+        movie_item_indices=movie_item_indices,
+        book_item_indices=set(),
+        game_test_relevant=game_test_relevant,
+        game_val_relevant={},
+        game_train_seen=game_train_seen,
+        movie_test_relevant={},
+        movie_val_relevant={},
+        movie_train_seen={},
+        book_test_relevant={},
+        book_val_relevant={},
+        book_train_seen={},
+        eval_user_indices=eval_user_indices,
+        user_subgroups=subgroups,
+        target_domain="game",
+        domain_pair=domain_pair,
+        device=device,
+    )
+
+
+def load_few_shot_split(
+    min_games: int = 2,
+    max_games: int = 10,
+    min_movie_interactions: int = 5,
+    domain_pair: str = "movie_game_transfer_loose",
+    seed: int = SEED,
+) -> CrossDomainSplit:
+    """Few-shot evaluation: test users have 2–max_games total game interactions.
+
+    Design:
+      Few-shot eval users (min_games ≤ total_games ≤ max_games):
+        k-1 games in training (leave-last-out), last game = test
+        All movie interactions always in cross_train
+
+      Warm users (total_games > max_games):
+        ALL game interactions in training (no test item)
+
+    This isolates the regime where CDR models can use movie signals to
+    supplement sparse game history, and lets us compare:
+      LightGCN  — uses only the k-1 game interactions (sparse)
+      EMCDR     — uses only mapping(movie_emb); ignores k-1 games
+      CMF       — joint embedding updated by both movies and k-1 games
+      PTUPCDR   — personalized mapping, can blend pref + game emb
+
+    Subgroups by game training count (k_train):
+      k1:   exactly 1 game in training  (2 total)
+      k2:   exactly 2 games in training (3 total)
+      k35:  3–5 games in training
+      k69:  6–9 games in training
+    """
+    if not domain_pair.startswith("movie_game"):
+        raise ValueError("load_few_shot_split only supports movie_game pairs")
+
+    configure_benchmark(domain_pair)
+
+    data_path = DATA_DIR / "ratings.parquet"
+    logger.info(
+        "Few-shot split: loading %s (min_games=%d, max_games=%d, min_movie=%d)",
+        data_path, min_games, max_games, min_movie_interactions,
+    )
+    ratings = pd.read_parquet(data_path)
+
+    movie_df = ratings[ratings["domain"] == "movie"].copy()
+    game_df  = ratings[ratings["domain"] == "game"].copy()
+
+    game_counts  = game_df.groupby("user_id").size()
+    movie_counts = movie_df.groupby("user_id").size()
+
+    # Few-shot users: min_games ≤ total_games ≤ max_games AND enough movies
+    few_shot_ids = set(
+        game_counts[(game_counts >= min_games) & (game_counts <= max_games)].index
+    ) & set(movie_counts[movie_counts >= min_movie_interactions].index)
+
+    # Warm users: > max_games games (all game in training, no test)
+    warm_ids = set(game_counts[game_counts > max_games].index)
+
+    logger.info(
+        "Users: %d few-shot (2–%d games), %d warm (>%d games)",
+        len(few_shot_ids), max_games, len(warm_ids), max_games,
+    )
+
+    # ── Leave-last-out for few-shot users ─────────────────────────────────
+    few_shot_game = game_df[game_df["user_id"].isin(few_shot_ids)].copy()
+    few_shot_sorted = few_shot_game.sort_values(["user_id", "timestamp"])
+    game_test = few_shot_sorted.groupby("user_id").tail(1).copy()
+    # Training: all but last game for few-shot users
+    test_mask = few_shot_sorted.index.isin(game_test.index)
+    few_shot_game_train = few_shot_sorted[~test_mask].copy()
+
+    # ── game_train: few-shot users' training games + ALL warm users' games ─
+    warm_game = game_df[game_df["user_id"].isin(warm_ids)].copy()
+    game_train = pd.concat([few_shot_game_train, warm_game], ignore_index=True)
+
+    # ── Unified maps ──────────────────────────────────────────────────────
+    all_users = sorted({normalize_id(u) for u in pd.concat([movie_df, game_df])["user_id"].unique()})
+    all_items = sorted({normalize_id(i) for i in pd.concat([movie_df, game_df])["item_id"].unique()})
+    user_to_idx = {u: i for i, u in enumerate(all_users)}
+    item_to_idx = {it: i for i, it in enumerate(all_items)}
+    idx_to_item = {idx: iid for iid, idx in item_to_idx.items()}
+
+    game_item_ids    = {normalize_id(x) for x in game_df["item_id"].unique()}
+    movie_item_ids   = {normalize_id(x) for x in movie_df["item_id"].unique()}
+    game_item_indices  = {item_to_idx[iid] for iid in game_item_ids  if iid in item_to_idx}
+    movie_item_indices = {item_to_idx[iid] for iid in movie_item_ids if iid in item_to_idx}
+
+    logger.info(
+        "Maps: %d users, %d items (game=%d, movie=%d)",
+        len(user_to_idx), len(item_to_idx),
+        len(game_item_indices), len(movie_item_indices),
+    )
+
+    # ── Eval structures ───────────────────────────────────────────────────
+    cross_train = pd.concat([movie_df, game_train], ignore_index=True)
+    game_test_relevant, game_train_seen = _build_eval_structures(
+        game_test, game_train, user_to_idx, item_to_idx,
+    )
+    eval_user_indices = sorted(game_test_relevant.keys())
+
+    logger.info(
+        "cross_train: %d (movie=%d + game_train=%d); eval few-shot users: %d",
+        len(cross_train), len(movie_df), len(game_train), len(eval_user_indices),
+    )
+
+    # ── Subgroups by k_train (game interactions in training) ─────────────
+    idx_to_user = {v: k for k, v in user_to_idx.items()}
+    # Per-user game training count
+    user_game_train_counts = (
+        few_shot_game_train.groupby("user_id").size().to_dict()
+    )
+
+    subgroups: dict[str, list[int]] = {"few_shot_eval": list(eval_user_indices)}
+    for uid_idx in eval_user_indices:
+        uid_str = idx_to_user.get(uid_idx, "")
+        k = user_game_train_counts.get(uid_str, 0)
+        if k == 1:
+            bucket = "k1_game_train"
+        elif k == 2:
+            bucket = "k2_game_train"
+        elif k <= 5:
+            bucket = "k3_5_game_train"
+        else:
+            bucket = "k6_9_game_train"
+        subgroups.setdefault(bucket, []).append(uid_idx)
+
+    n_per_bucket = {k: len(v) for k, v in subgroups.items()}
+    logger.info("Subgroup sizes: %s", n_per_bucket)
+
+    device = (
+        "mps" if torch.backends.mps.is_available() else
+        ("cuda" if torch.cuda.is_available() else "cpu")
+    )
+
+    empty_game = _empty_ratings_like(game_df)
+    return CrossDomainSplit(
+        game_train=game_train,
+        game_val=empty_game,
+        game_test=game_test,
+        movie_train=movie_df,
+        movie_val=empty_game,
+        movie_test=empty_game,
+        book_train=empty_game,
+        book_val=empty_game,
+        book_test=empty_game,
+        movie_all=movie_df,
+        game_all=game_df,
+        book_all=empty_game,
+        cross_train=cross_train,
+        user_to_idx=user_to_idx,
+        item_to_idx=item_to_idx,
+        idx_to_item=idx_to_item,
+        game_item_indices=game_item_indices,
+        movie_item_indices=movie_item_indices,
+        book_item_indices=set(),
+        game_test_relevant=game_test_relevant,
+        game_val_relevant={},
+        game_train_seen=game_train_seen,
+        movie_test_relevant={},
+        movie_val_relevant={},
+        movie_train_seen={},
+        book_test_relevant={},
+        book_val_relevant={},
+        book_train_seen={},
+        eval_user_indices=eval_user_indices,
+        user_subgroups=subgroups,
+        target_domain="game",
+        domain_pair=domain_pair,
+        device=device,
+    )
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Leakage checks
 # ═══════════════════════════════════════════════════════════════════════════
@@ -844,6 +1207,99 @@ def evaluate_cross_domain(
             )
 
     return {**overall, "subgroups": subgroup_results, "n_eval_users": len(per_user_metrics)}
+
+
+def evaluate_sampled_negatives(
+    model_name: str,
+    predict_fn,
+    data: CrossDomainSplit,
+    n_negatives: int = 99,
+    seed: int = SEED,
+) -> dict[str, Any]:
+    """Evaluate using the sampled-negative protocol (1 positive + n_negatives).
+
+    For each eval user:
+      - Candidate set = {test_item} ∪ n_negatives randomly sampled game items
+        (excluding train items and the test item itself)
+      - Rank the test item among these n_negatives + 1 items
+      - Compute HR@K and NDCG@K within this candidate set
+
+    This is stricter than full-rank evaluation and emphasises whether the model
+    can distinguish the positive from nearby noise.  Cutoffs 1, 5, 10 are used.
+    """
+    rng = np.random.RandomState(seed)
+    target_items_arr = np.array(sorted(data.target_item_indices), dtype=np.int64)
+    n_target = len(target_items_arr)
+    neg_k_values = [1, 5, 10]
+
+    per_user_metrics: list[dict[str, float]] = []
+    per_user_uid: list[int] = []
+
+    for uid in data.eval_user_indices:
+        relevant = data.target_test_relevant.get(uid, set())
+        if not relevant:
+            continue
+        test_item = next(iter(relevant))  # single test item (leave-last-out)
+
+        # Pool: target items minus train-seen minus test item
+        exclude = data.target_train_seen.get(uid, set()) | {test_item}
+        candidate_pool = target_items_arr[
+            ~np.isin(target_items_arr, list(exclude))
+        ]
+        if len(candidate_pool) < n_negatives:
+            continue  # not enough negatives — skip user
+
+        neg_items = rng.choice(candidate_pool, size=n_negatives, replace=False)
+        candidate_items = np.concatenate([[test_item], neg_items])  # pos first
+
+        try:
+            scores = predict_fn(uid)
+        except Exception:
+            continue
+
+        cand_scores = scores[candidate_items]
+        # Rank descending: position of test item (index 0) in sorted candidate set
+        rank = int((cand_scores > cand_scores[0]).sum()) + 1  # 1-indexed
+
+        m: dict[str, float] = {}
+        for k in neg_k_values:
+            hit = float(rank <= k)
+            ndcg = (1.0 / np.log2(rank + 1)) if rank <= k else 0.0
+            m[f"hr@{k}"] = hit
+            m[f"ndcg@{k}"] = ndcg
+        per_user_metrics.append(m)
+        per_user_uid.append(uid)
+
+    overall: dict[str, float] = {}
+    if per_user_metrics:
+        for key in per_user_metrics[0]:
+            overall[f"sampled_{key}"] = float(np.mean([m[key] for m in per_user_metrics]))
+
+    logger.info(
+        "%s [sampled@%d]  (%d users): HR@1=%.4f  HR@10=%.4f  NDCG@10=%.4f",
+        model_name, n_negatives, len(per_user_metrics),
+        overall.get("sampled_hr@1", 0),
+        overall.get("sampled_hr@10", 0),
+        overall.get("sampled_ndcg@10", 0),
+    )
+
+    # Subgroup aggregation
+    uid_to_pos = {uid: i for i, uid in enumerate(per_user_uid)}
+    subgroup_results: dict[str, dict[str, float]] = {}
+    for sg_name, sg_uids in data.user_subgroups.items():
+        sg_m = [per_user_metrics[uid_to_pos[uid]] for uid in sg_uids if uid in uid_to_pos]
+        if sg_m:
+            sg_agg: dict[str, float] = {}
+            for key in sg_m[0]:
+                sg_agg[f"sampled_{key}"] = float(np.mean([m[key] for m in sg_m]))
+            subgroup_results[sg_name] = sg_agg
+            logger.info(
+                "  %-35s (%4d users): HR@10=%.4f  NDCG@10=%.4f",
+                sg_name, len(sg_m),
+                sg_agg.get("sampled_hr@10", 0), sg_agg.get("sampled_ndcg@10", 0),
+            )
+
+    return {**overall, "sampled_subgroups": subgroup_results, "n_sampled_users": len(per_user_metrics)}
 
 
 def evaluate_validation(

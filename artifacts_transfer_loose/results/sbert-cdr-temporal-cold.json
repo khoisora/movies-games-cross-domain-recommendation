@@ -1,0 +1,58 @@
+[
+  {
+    "description": "SBERT-CDR content-based; model=all-MiniLM-L6-v2; cold users \u2192 movie profile embedding",
+    "time_completed": "2026-04-03T19:12:24.827088",
+    "recall@5": 0.0,
+    "ndcg@5": 0.0,
+    "recall@10": 0.0,
+    "ndcg@10": 0.0,
+    "recall@20": 0.0,
+    "ndcg@20": 0.0,
+    "recall@50": 0.007434944237918215,
+    "ndcg@50": 0.001412755861177296,
+    "subgroups": {
+      "temporal_cold_start": {
+        "recall@5": 0.0,
+        "ndcg@5": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "recall@20": 0.0,
+        "ndcg@20": 0.0,
+        "recall@50": 0.007434944237918215,
+        "ndcg@50": 0.001412755861177296
+      },
+      "cold_start_low_movies": {
+        "recall@5": 0.0,
+        "ndcg@5": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "recall@20": 0.0,
+        "ndcg@20": 0.0,
+        "recall@50": 0.009345794392523364,
+        "ndcg@50": 0.0016825357631466602
+      },
+      "cold_start_med_movies": {
+        "recall@5": 0.0,
+        "ndcg@5": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "recall@20": 0.0,
+        "ndcg@20": 0.0,
+        "recall@50": 0.007194244604316547,
+        "ndcg@50": 0.0014388489208633094
+      },
+      "cold_start_rich_movies": {
+        "recall@5": 0.0,
+        "ndcg@5": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "recall@20": 0.0,
+        "ndcg@20": 0.0,
+        "recall@50": 0.0,
+        "ndcg@50": 0.0
+      }
+    },
+    "n_eval_users": 269,
+    "train_time_s": 33.2383828163147
+  }
+]
