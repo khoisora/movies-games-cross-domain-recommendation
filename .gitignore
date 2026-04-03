@@ -52,6 +52,11 @@ Thumbs.db
 *.log
 logs/
 
+# TensorBoard event runs
+log_tensorboard/
+ml/log_tensorboard/
+ml/scripts/benchmarks/log_tensorboard/
+
 # Coverage
 htmlcov/
 .coverage
