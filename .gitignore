@@ -25,8 +25,7 @@ ENV/
 .env.local
 
 # Data & artifacts (large files)
-ml/data/amazon_2023/raw/
-ml/data/amazon_2023/processed/
+ml/data/amazon_2023/
 data/processed/
 artifacts/
 *.faiss
